@@ -78,12 +78,12 @@ export default function RemindMeButton({ event, lang = 'en', compact = false, cl
       {isReminded ? (
         <>
           <BellRing className={`w-3.5 h-3.5 ${animating ? 'animate-bounce' : ''}`} />
-          <span className="hidden sm:inline">{isEn ? 'Reminded' : 'సెట్!'}</span>
+          <span>{isEn ? 'Reminded' : 'సెట్!'}</span>
         </>
       ) : (
         <>
           <Bell className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">{isEn ? 'Remind Me' : 'రిమైండర్'}</span>
+          <span>{isEn ? 'Remind Me' : 'రిమైండర్'}</span>
         </>
       )}
     </button>

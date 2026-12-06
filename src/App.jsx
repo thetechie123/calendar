@@ -16,9 +16,7 @@ import AdminTopRibbon from './components/layout/AdminTopRibbon';
 import TtdLiveStreamModal from './components/layout/TtdLiveStreamModal';
 import LogoLightboxModal from './components/layout/LogoLightboxModal';
 import AppFooter from './components/layout/AppFooter';
-import NotificationPreferencesModal from './components/layout/NotificationPreferencesModal';
 import ToastContainer from './components/common/ToastContainer';
-import { subscribeToWebPush, unsubscribeFromWebPush, ELIGIBLE_NOTIFICATION_TEMPLES } from './utils/webPush';
 import { supabase } from './utils/supabaseClient';
 import { updateRouteMetadata } from './utils/seoMetadata';
 import { updateRouteStructuredData } from './utils/structuredData';
@@ -293,47 +291,14 @@ export default function App() {
     saveStoredFeedback(feedbackList);
   }, [feedbackList]);
 
-  // Notifications State & Preferences
-  const [notificationsEnabled, setNotificationsEnabled] = useState(() => {
+  // Existing opt-in for the daily alert
+  const [notificationsEnabled] = useState(() => {
     try {
       return localStorage.getItem('tirumala_notifications_enabled') === 'true';
     } catch {
       return false;
     }
   });
-
-  const [subscribedTemples, setSubscribedTemples] = useState(() => {
-    try {
-      const stored = localStorage.getItem('tirumala_notification_temples');
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-    } catch (e) {
-      console.error(e);
-    }
-    return [...ELIGIBLE_NOTIFICATION_TEMPLES];
-  });
-
-  const [notificationPreferencesOpen, setNotificationPreferencesOpen] = useState(false);
-
-  async function saveNotificationPreferences(temples) {
-    await subscribeToWebPush(supabase, temples, lang);
-    setNotificationsEnabled(true);
-    setSubscribedTemples(temples);
-    try {
-      localStorage.setItem('tirumala_notifications_enabled', 'true');
-      localStorage.setItem('tirumala_notification_temples', JSON.stringify(temples));
-    } catch {}
-  }
-
-  async function disableNotifications() {
-    await unsubscribeFromWebPush(supabase, lang);
-    setNotificationsEnabled(false);
-    try {
-      localStorage.setItem('tirumala_notifications_enabled', 'false');
-    } catch {}
-  }
 
   // TTD YouTube Live Stream State (Default to Official SVBC/TTD Live Link)
   const DEFAULT_TTD_LIVE_URL = 'https://www.youtube.com/live/Z6nHz5CU10I?si=s15-FIsreA6ltSQl';
@@ -824,24 +789,6 @@ export default function App() {
         isOpen={isLogoModalOpen}
         onClose={() => setIsLogoModalOpen(false)}
       />
-
-      <NotificationPreferencesModal
-        isOpen={notificationPreferencesOpen}
-        onClose={() => setNotificationPreferencesOpen(false)}
-        lang={lang}
-        themeMode={themeMode}
-        notificationsEnabled={notificationsEnabled}
-        currentTemples={subscribedTemples}
-        onSave={saveNotificationPreferences}
-        onDisable={disableNotifications}
-      />
-
-      <div className="px-4 py-3 text-center">
-        <button type="button" className="text-sm underline"
-          onClick={() => setNotificationPreferencesOpen(true)}>
-          {lang === 'te' ? 'నోటిఫికేషన్ ప్రాధాన్యతలు' : 'Notification preferences'}
-        </button>
-      </div>
 
       {/* Footer with Disclaimer & Feedback Link */}
       <AppFooter
