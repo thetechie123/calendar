@@ -1,72 +1,83 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
-const getSupabase = () => import("../utils/supabaseClient").then(m => m.supabase);
+const getSupabase = () => import("../utils/supabaseClient").then(module => module.supabase);
+const requireTotp = import.meta.env.VITE_ADMIN_TOTP_MODE === "required";
 
 export default function useAdmin() {
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState(false);
+  const [status, setStatus] = useState("signed_out");
+  const generation = useRef(0);
+  const pending = useRef(null);
+
+  function checkAccess(client, session) {
+    if (!session) {
+      ++generation.current;
+      pending.current = null;
+      setStatus("signed_out");
+      return Promise.resolve(false);
+    }
+    if (pending.current?.token === session.access_token) return pending.current.result;
+    const version = ++generation.current;
+    setStatus("checking");
+    const result = (async () => {
+      try {
+        const { data, error } = await client.rpc("admin_mfa_status");
+        const result = !error && ["verified", "challenge"].includes(data) ? data : "denied";
+        if (version !== generation.current) return false;
+        setStatus(result);
+        return result === "verified";
+      } catch {
+        if (version === generation.current) setStatus("denied");
+        return false;
+      } finally {
+        if (version === generation.current) pending.current = null;
+      }
+    })();
+    pending.current = { token: session.access_token, result };
+    return result;
+  }
 
   useEffect(() => {
-    let mounted = true;
-    let subscription = null;
-
-    getSupabase().then(supabase => {
-      if (!mounted) return;
-
-      // Check whether a Supabase Auth session already exists
-      supabase.auth.getSession().then(({ data: { session } }) => {
-        if (mounted) {
-          setIsAdminLoggedIn(!!session);
-        }
+    let active = true;
+    let listener;
+    getSupabase().then(client => {
+      if (!client || !active) return;
+      const watched = client.auth.onAuthStateChange((_event, session) => {
+        // Supabase Auth callbacks can run with its session lock held.
+        setTimeout(() => { if (active) void checkAccess(client, session); }, 0);
       });
-
-      // Keep React state synchronized with Supabase Auth
-      const {
-        data: { subscription: sub },
-      } = supabase.auth.onAuthStateChange((_event, session) => {
-        if (mounted) {
-          setIsAdminLoggedIn(!!session);
-        }
-      });
-      subscription = sub;
-    }).catch(err => {
-      console.warn("Supabase auth init error:", err);
-    });
-
+      listener = watched.data.subscription;
+    }).catch(() => {});
     return () => {
-      mounted = false;
-      if (subscription) {
-        subscription.unsubscribe();
-      }
+      active = false;
+      ++generation.current;
+      pending.current = null;
+      listener?.unsubscribe();
     };
   }, []);
 
-  const login = async (email, password) => {
-    const supabase = await getSupabase();
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+  async function login(email, password) {
+    const client = await getSupabase();
+    if (!client) throw new Error("Sign-in is unavailable.");
+    const { data, error } = await client.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    return checkAccess(client, data.session);
+  }
 
-    if (error) {
-      throw error;
-    }
+  async function completeMfa() {
+    const client = await getSupabase();
+    if (!client) return false;
+    const { data, error } = await client.auth.getSession();
+    return !error && checkAccess(client, data.session);
+  }
 
-    return data;
-  };
+  async function logout() {
+    const client = await getSupabase();
+    if (!client) return;
+    const { error } = await client.auth.signOut();
+    if (error) throw error;
+    await checkAccess(client, null);
+  }
 
-  const logout = async () => {
-    const supabase = await getSupabase();
-    const { error } = await supabase.auth.signOut();
-
-    if (error) {
-      throw error;
-    }
-  };
-
-  return {
-    isAdminLoggedIn,
-    setIsAdminLoggedIn,
-    login,
-    logout,
-  };
+  const isAdminLoggedIn = status === "verified" || (!requireTotp && status === "challenge");
+  return { isAdminLoggedIn, adminMfaStatus: status, completeMfa, login, logout };
 }

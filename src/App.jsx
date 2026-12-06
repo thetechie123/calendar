@@ -226,7 +226,7 @@ export default function App() {
   const [isLogoModalOpen, setIsLogoModalOpen] = useState(false);
 
   // Admin Logged In State
-  const { isAdminLoggedIn, setIsAdminLoggedIn, login, logout } = useAdmin();
+  const { isAdminLoggedIn, adminMfaStatus, completeMfa, login, logout } = useAdmin();
 
   // Dynamic Events State Initializer with complete merge for edited default events & deleted tracking
   const [initialEvents, setInitialEvents] = useState(null);
@@ -763,7 +763,9 @@ export default function App() {
             onUpdateEvent={handleUpdateEvent}
             onDeleteEvent={handleDeleteEvent}
             isAdminLoggedIn={isAdminLoggedIn}
-            setIsAdminLoggedIn={setIsAdminLoggedIn}
+            adminMfaStatus={adminMfaStatus}
+            completeMfa={completeMfa}
+            logout={logout}
             targetEvent={targetEventToEdit}
             feedbackList={safeFeedbackList}
             onUpdateFeedback={handleUpdateFeedback}

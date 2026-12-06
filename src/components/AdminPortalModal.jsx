@@ -1,4 +1,5 @@
 import AdminGlossaryEditor from "./admin/AdminGlossaryEditor";
+import AdminTotp from "./admin/AdminTotp";
 import AdminFeedbackInbox from "./admin/AdminFeedbackInbox";
 import AdminTokenManager from "./admin/AdminTokenManager";
 import AdminYoutubeSettings from "./admin/AdminYoutubeSettings";
@@ -20,7 +21,9 @@ export default function AdminPortalModal({
   onUpdateEvent,
   onDeleteEvent,
   isAdminLoggedIn,
-  setIsAdminLoggedIn,
+  adminMfaStatus,
+  completeMfa,
+  logout,
   login,
   targetEvent,
   feedbackList,
@@ -32,6 +35,7 @@ export default function AdminPortalModal({
   ttdLiveUrl,
   onSaveTtdLiveUrl
 }) {
+  const [manageAuthenticators, setManageAuthenticators] = useState(false);
   // Admin Navigation State
   const initialTab = typeof mode === 'string' && mode ? mode : 'feedback-inbox';
   const [activeAdminTab, setActiveAdminTab] = useState(initialTab);
@@ -146,11 +150,10 @@ const handleLogin = async (e) => {
   setAuthError('');
 
   try {
-    await login(username.trim(), password.trim());
-    onClose();
-  } catch (error) {
-    console.error('Supabase login failed:', error);
-
+    if (await login(username.trim(), password)) onClose();
+    setPassword('');
+  } catch {
+    setPassword('');
     setAuthError(
       lang === 'en'
         ? 'Invalid credentials! Please check your Admin email and password.'
@@ -318,7 +321,37 @@ const handleLogin = async (e) => {
         )}
 
         {/* 1. LOGIN MODE */}
-        {(!isAdminLoggedIn || mode === 'login' && !isAdminLoggedIn) && (
+        {adminMfaStatus === 'verified' && !manageAuthenticators && (
+          <button type="button" className="text-sm text-amber-300 underline" onClick={() => setManageAuthenticators(true)}>
+            Manage authenticators
+          </button>
+        )}
+        {(adminMfaStatus === 'challenge' || (adminMfaStatus === 'verified' && manageAuthenticators)) && (
+          <AdminTotp
+            key={adminMfaStatus}
+            allowAdditional={adminMfaStatus === 'verified'}
+            canContinue={adminMfaStatus === 'challenge' && isAdminLoggedIn}
+            onVerified={async () => {
+              const verified = await completeMfa();
+              if (verified) setManageAuthenticators(false);
+              return verified;
+            }}
+            onCancel={async () => {
+              if (adminMfaStatus === 'verified') {
+                setManageAuthenticators(false);
+                return;
+              }
+              if (isAdminLoggedIn) {
+                onClose();
+                return;
+              }
+              try { await logout(); onClose(); } catch { setAuthError('Could not sign out. Try again.'); }
+            }}
+          />
+        )}
+        {adminMfaStatus === 'checking' && <p role="status" className="text-white">Checking administrator access…</p>}
+        {adminMfaStatus === 'denied' && <p role="alert" className="text-red-400">This session is not authorized for administrator access.</p>}
+        {!isAdminLoggedIn && !['challenge', 'checking'].includes(adminMfaStatus) && (
           <form onSubmit={handleLogin} className="space-y-4 max-w-sm mx-auto py-4">
             <div className="text-center space-y-1">
               <Lock className="w-10 h-10 text-[#FF5722] mx-auto" />
