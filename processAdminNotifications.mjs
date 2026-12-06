@@ -84,14 +84,17 @@ export async function processPendingAdminNotifications() {
       });
 
       // 3. Update notification record status & execution stats
-      const finalStatus = result.success ? "completed" : "failed";
+      const rejectedCount = result.rejectedCount || 0;
+      const sentCount = result.sentCount || 0;
+      const finalStatus = result.success && (rejectedCount === 0 || sentCount > 0)
+        ? "completed" : "failed";
       await supabase
         .from("admin_custom_notifications")
         .update({
           status: finalStatus,
           recipient_count: result.totalCount || 0,
           success_count: result.sentCount || 0,
-          failure_count: result.failedCount || 0,
+          failure_count: (result.failedCount || 0) + rejectedCount,
           deactivated_count: result.deactivatedCount || 0,
         })
         .eq("id", notif.id);

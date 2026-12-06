@@ -4,12 +4,31 @@
  * Handles payload signing, atomic duplicate logging, and dead subscription cleanup.
  */
 
+import { ECDH } from "node:crypto";
+import { isSupportedPushEndpoint } from "./src/utils/pushEndpoint.js";
+
 let VAPID_PUBLIC_KEY = process.env.VITE_VAPID_PUBLIC_KEY?.trim() || process.env.VAPID_PUBLIC_KEY?.trim();
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY?.trim();
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT?.trim() || "mailto:admin@thetirumalaverse.in";
 
 let webpush = null;
 let isVapidConfigured = false;
+
+export function canSendToSubscription({ endpoint, p256dh, auth }) {
+  if (!isSupportedPushEndpoint(endpoint)
+    || typeof p256dh !== "string" || p256dh.length !== 87 || !/^[A-Za-z0-9_-]+$/.test(p256dh)
+    || typeof auth !== "string" || auth.length !== 22 || !/^[A-Za-z0-9_-]+$/.test(auth)) return false;
+
+  const key = Buffer.from(p256dh, "base64url");
+  if (key[0] !== 4 || key.toString("base64url") !== p256dh
+    || Buffer.from(auth, "base64url").toString("base64url") !== auth) return false;
+  try {
+    ECDH.convertKey(key, "prime256v1");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function initWebPush() {
   if (isVapidConfigured) return true;
@@ -104,12 +123,19 @@ export async function dispatchWebPushNotification({
 
     let sentCount = 0;
     let skippedCount = 0;
+    let rejectedCount = 0;
     let deactivatedCount = 0;
     let failedCount = 0;
 
     const stringEntityId = String(entityId);
 
     for (const sub of subscriptions) {
+      if (!canSendToSubscription(sub)) {
+        rejectedCount++;
+        skippedCount++;
+        console.warn("[PUSH SKIPPED] Unsupported subscription destination or keys.");
+        continue;
+      }
       // 1. ATOMIC DISPATCH CLAIM BEFORE NETWORK DELIVERY
       // Uses database RPC to insert into notification_dispatch_logs.
       // If another worker process already claimed this pair, RPC returns false -> skip dispatching.
@@ -164,7 +190,8 @@ export async function dispatchWebPushNotification({
       try {
         await webpush.sendNotification(
           pushSubscriptionObj,
-          JSON.stringify(payload)
+          JSON.stringify(payload),
+          { timeout: 10000 }
         );
 
         sentCount++;
@@ -179,10 +206,7 @@ export async function dispatchWebPushNotification({
           .eq("id", sub.id);
       } catch (pushErr) {
         const statusCode = pushErr.statusCode;
-        console.error(
-          `Push error for sub ${sub.id} (HTTP ${statusCode}):`,
-          pushErr.message
-        );
+        console.error(`Push delivery failed for sub ${sub.id} (HTTP ${statusCode || "unavailable"}).`);
 
         // 3. Dead Subscription Cleanup on 404 or 410
         if (statusCode === 404 || statusCode === 410) {
@@ -203,7 +227,7 @@ export async function dispatchWebPushNotification({
     }
 
     console.log(
-      `[PUSH DISPATCH COMPLETE] Total: ${totalCount}, Sent: ${sentCount}, Skipped: ${skippedCount}, Deactivated: ${deactivatedCount}, Failed: ${failedCount}`
+      `[PUSH DISPATCH COMPLETE] Total: ${totalCount}, Sent: ${sentCount}, Skipped: ${skippedCount}, Rejected: ${rejectedCount}, Deactivated: ${deactivatedCount}, Failed: ${failedCount}`
     );
 
     return {
@@ -211,6 +235,7 @@ export async function dispatchWebPushNotification({
       totalCount,
       sentCount,
       skippedCount,
+      rejectedCount,
       deactivatedCount,
       failedCount,
     };
