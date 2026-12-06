@@ -1,4 +1,8 @@
 import { toast } from "./toast";
+import { disablePushSubscription, savePushSubscription } from "./ownedPushSubscription.js";
+import { forgetPushOwner, getOrCreatePushOwner, getPushOwner } from "./pushOwnershipStore.js";
+
+const owners = { get: getPushOwner, getOrCreate: getOrCreatePushOwner, forget: forgetPushOwner };
 
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY?.trim();
 
@@ -6,9 +10,7 @@ export const ELIGIBLE_NOTIFICATION_TEMPLES = ["tirumala-main"];
 
 export function validateNotificationTemples(templeIds) {
   if (!Array.isArray(templeIds)) return [...ELIGIBLE_NOTIFICATION_TEMPLES];
-  const filtered = templeIds.filter((id) =>
-    ELIGIBLE_NOTIFICATION_TEMPLES.includes(id)
-  );
+  const filtered = ELIGIBLE_NOTIFICATION_TEMPLES.filter((id) => templeIds.includes(id));
   return filtered.length > 0 ? filtered : [...ELIGIBLE_NOTIFICATION_TEMPLES];
 }
 
@@ -48,120 +50,37 @@ export async function getExistingPushSubscription() {
   }
 }
 
-export async function subscribeToWebPush(
-  supabaseClient,
-  selectedTemples = ELIGIBLE_NOTIFICATION_TEMPLES,
-  lang = "en",
-  silent = false
-) {
-  if (!(await isPushSupported())) {
-    return null;
+export async function subscribeToWebPush(supabaseClient, selectedTemples, lang = "en") {
+  if (!(await isPushSupported()) || !VAPID_PUBLIC_KEY || !supabaseClient) {
+    throw new Error("Push notifications are unavailable in this browser.");
   }
 
-  if (!VAPID_PUBLIC_KEY) {
-    console.warn("VITE_VAPID_PUBLIC_KEY is not configured.");
-    return null;
-  }
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") throw new Error("Allow notifications in your browser settings.");
 
-  const validTemples = validateNotificationTemples(selectedTemples);
+  let registration = await navigator.serviceWorker.getRegistration();
+  if (!registration) await navigator.serviceWorker.register("/sw.js");
+  registration = await navigator.serviceWorker.ready;
 
-  try {
-    const permission = await Notification.requestPermission();
-    if (permission !== "granted") {
-      return null;
-    }
-
-    let registration = await navigator.serviceWorker.getRegistration();
-    if (!registration) {
-      registration = await navigator.serviceWorker.register("/sw.js");
-    }
-    await navigator.serviceWorker.ready;
-    const applicationServerKey = urlBase64ToUint8Array(VAPID_PUBLIC_KEY);
-
-    let subscription = await registration.pushManager.getSubscription();
-    if (!subscription) {
-      subscription = await registration.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey,
-      });
-    }
-
-    const subscriptionJson = subscription.toJSON();
-    const endpoint = subscriptionJson.endpoint;
-    const p256dh = subscriptionJson.keys?.p256dh;
-    const auth = subscriptionJson.keys?.auth;
-
-    if (!endpoint || !p256dh || !auth) {
-      throw new Error("Invalid PushSubscription payload.");
-    }
-
-    const { error: rpcError } = await supabaseClient.rpc(
-      "register_push_subscription",
-      {
-        p_endpoint: endpoint,
-        p_p256dh: p256dh,
-        p_auth: auth,
-        p_user_agent: navigator.userAgent,
-        p_subscribed_temples: validTemples,
-      }
-    );
-
-    if (rpcError) {
-      console.error("RPC register_push_subscription error:", rpcError);
-      throw rpcError;
-    }
-
-    if (!silent) {
-      const message = lang === "te"
-        ? "నోటిఫికేషన్లు ప్రారంభించబడ్డాయి: మీరు శ్రీవారి ఆలయం నుండి ముఖ్యమైన ప్రకటనలు మరియు ఉత్సవ నోటిఫికేషన్లను అందుకుంటారు."
-        : "Notifications enabled: You will receive important announcements and event notifications from the Srivari Temple.";
-      toast.success(message, 8000);
-
-      try {
-        if ("serviceWorker" in navigator) {
-          const reg = await navigator.serviceWorker.ready;
-          await reg.showNotification("🌸 Tirumala Temple Notifications Enabled", {
-            body: "You will receive important announcements and event notifications from the Srivari Temple.",
-            icon: "/logo-64.png",
-            badge: "/logo-64.png",
-            data: { url: "https://thetirumalaverse.in/" },
-            tag: "welcome-srivari-notification"
-          });
-        }
-      } catch (notifErr) {
-        console.warn("Could not display welcome notification:", notifErr);
-      }
-    }
-
-    return subscription;
-  } catch (error) {
-    console.error("Failed to subscribe to Web Push:", error);
-    return null;
-  }
+  const subscription = await savePushSubscription({
+    client: supabaseClient,
+    manager: registration.pushManager,
+    owners,
+    applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
+    temples: validateNotificationTemples(selectedTemples),
+  });
+  toast.success(lang === "te" ? "నోటిఫికేషన్ ప్రాధాన్యతలు సేవ్ అయ్యాయి." : "Notification preferences saved.");
+  return subscription;
 }
 
-export async function unsubscribeFromWebPush(supabaseClient) {
-  if (!(await isPushSupported())) return false;
-
-  try {
-    const registration = await navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription();
-
-    if (subscription) {
-      const endpoint = subscription.endpoint;
-      await subscription.unsubscribe();
-
-      if (supabaseClient && endpoint) {
-        await supabaseClient.rpc("unsubscribe_push_subscription", {
-          p_endpoint: endpoint,
-        });
-      }
-    }
-
-    toast.info("Push notifications disabled.");
-    return true;
-  } catch (error) {
-    console.error("Failed to unsubscribe from Web Push:", error);
-    return false;
+export async function unsubscribeFromWebPush(supabaseClient, lang = "en") {
+  if (!(await isPushSupported()) || !supabaseClient) {
+    throw new Error("Push notifications are unavailable in this browser.");
   }
+
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (registration) {
+    await disablePushSubscription({ client: supabaseClient, manager: registration.pushManager, owners });
+  }
+  toast.info(lang === "te" ? "నోటిఫికేషన్లు నిలిపివేయబడ్డాయి." : "Push notifications disabled.");
 }

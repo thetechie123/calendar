@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tirumala-utsavam-v7';
+const CACHE_NAME = 'tirumala-utsavam-v8';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -50,7 +50,7 @@ self.addEventListener('fetch', (event) => {
   // 2. HTML navigation → Network First, cache fallback
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
+      fetch(event.request, { cache: 'no-cache' })
         .then((response) => {
           if (response.ok && url.origin === self.location.origin &&
               (url.pathname === '/' || url.pathname === '/index.html')) {

@@ -16,6 +16,7 @@ import AdminTopRibbon from './components/layout/AdminTopRibbon';
 import TtdLiveStreamModal from './components/layout/TtdLiveStreamModal';
 import LogoLightboxModal from './components/layout/LogoLightboxModal';
 import AppFooter from './components/layout/AppFooter';
+import NotificationPreferencesModal from './components/layout/NotificationPreferencesModal';
 import ToastContainer from './components/common/ToastContainer';
 import { subscribeToWebPush, unsubscribeFromWebPush, ELIGIBLE_NOTIFICATION_TEMPLES } from './utils/webPush';
 import { supabase } from './utils/supabaseClient';
@@ -314,83 +315,25 @@ export default function App() {
     return [...ELIGIBLE_NOTIFICATION_TEMPLES];
   });
 
-  // Automatic native address-bar notification request for visitors
-  useEffect(() => {
-    let timeoutId;
-    async function requestAddressBarNotifications() {
-      if (typeof window === 'undefined' || !('Notification' in window)) return;
+  const [notificationPreferencesOpen, setNotificationPreferencesOpen] = useState(false);
 
-      if (Notification.permission === 'default') {
-        const sessionPrompted = sessionStorage.getItem('tirumala_notif_prompted');
-        if (sessionPrompted) return;
-        sessionStorage.setItem('tirumala_notif_prompted', 'true');
+  async function saveNotificationPreferences(temples) {
+    await subscribeToWebPush(supabase, temples, lang);
+    setNotificationsEnabled(true);
+    setSubscribedTemples(temples);
+    try {
+      localStorage.setItem('tirumala_notifications_enabled', 'true');
+      localStorage.setItem('tirumala_notification_temples', JSON.stringify(temples));
+    } catch {}
+  }
 
-        try {
-          const permission = await Notification.requestPermission();
-          if (permission === 'granted') {
-            const sub = await subscribeToWebPush(supabase, ['tirumala-main'], lang);
-            if (sub) {
-              setNotificationsEnabled(true);
-              setSubscribedTemples(['tirumala-main']);
-              try {
-                localStorage.setItem('tirumala_notifications_enabled', 'true');
-                localStorage.setItem('tirumala_notification_temples', JSON.stringify(['tirumala-main']));
-              } catch (e) {}
-            }
-          }
-        } catch (err) {
-          console.warn('Native notification request error:', err);
-        }
-      } else if (Notification.permission === 'granted') {
-        const locallyEnabled = localStorage.getItem('tirumala_notifications_enabled') === 'true';
-        if (!locallyEnabled) {
-          subscribeToWebPush(supabase, ['tirumala-main'], lang, true).then(sub => {
-            if (sub) {
-              setNotificationsEnabled(true);
-              try {
-                localStorage.setItem('tirumala_notifications_enabled', 'true');
-                localStorage.setItem('tirumala_notification_temples', JSON.stringify(['tirumala-main']));
-              } catch (e) {}
-            }
-          });
-        }
-      }
-    }
-
-    // Trigger shortly after initial render so site is visible
-    timeoutId = setTimeout(requestAddressBarNotifications, 1200);
-
-    // Also attach first-interaction listener if browser requires user gesture
-    const handleFirstInteraction = async () => {
-      window.removeEventListener('click', handleFirstInteraction);
-      window.removeEventListener('touchstart', handleFirstInteraction);
-      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-        try {
-          const permission = await Notification.requestPermission();
-          if (permission === 'granted') {
-            const sub = await subscribeToWebPush(supabase, ['tirumala-main'], lang);
-            if (sub) {
-              setNotificationsEnabled(true);
-              setSubscribedTemples(['tirumala-main']);
-              try {
-                localStorage.setItem('tirumala_notifications_enabled', 'true');
-                localStorage.setItem('tirumala_notification_temples', JSON.stringify(['tirumala-main']));
-              } catch (e) {}
-            }
-          }
-        } catch (e) {}
-      }
-    };
-
-    window.addEventListener('click', handleFirstInteraction, { once: true });
-    window.addEventListener('touchstart', handleFirstInteraction, { once: true });
-
-    return () => {
-      clearTimeout(timeoutId);
-      window.removeEventListener('click', handleFirstInteraction);
-      window.removeEventListener('touchstart', handleFirstInteraction);
-    };
-  }, [lang]);
+  async function disableNotifications() {
+    await unsubscribeFromWebPush(supabase, lang);
+    setNotificationsEnabled(false);
+    try {
+      localStorage.setItem('tirumala_notifications_enabled', 'false');
+    } catch {}
+  }
 
   // TTD YouTube Live Stream State (Default to Official SVBC/TTD Live Link)
   const DEFAULT_TTD_LIVE_URL = 'https://www.youtube.com/live/Z6nHz5CU10I?si=s15-FIsreA6ltSQl';
@@ -881,6 +824,24 @@ export default function App() {
         isOpen={isLogoModalOpen}
         onClose={() => setIsLogoModalOpen(false)}
       />
+
+      <NotificationPreferencesModal
+        isOpen={notificationPreferencesOpen}
+        onClose={() => setNotificationPreferencesOpen(false)}
+        lang={lang}
+        themeMode={themeMode}
+        notificationsEnabled={notificationsEnabled}
+        currentTemples={subscribedTemples}
+        onSave={saveNotificationPreferences}
+        onDisable={disableNotifications}
+      />
+
+      <div className="px-4 py-3 text-center">
+        <button type="button" className="text-sm underline"
+          onClick={() => setNotificationPreferencesOpen(true)}>
+          {lang === 'te' ? 'నోటిఫికేషన్ ప్రాధాన్యతలు' : 'Notification preferences'}
+        </button>
+      </div>
 
       {/* Footer with Disclaimer & Feedback Link */}
       <AppFooter

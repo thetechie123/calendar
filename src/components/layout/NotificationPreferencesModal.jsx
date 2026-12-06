@@ -13,16 +13,15 @@ export default function NotificationPreferencesModal({
   onDisable
 }) {
   const [selectedTemples, setSelectedTemples] = useState(currentTemples);
+  const [actionError, setActionError] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDisabling, setIsDisabling] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
-      setSelectedTemples(
-        Array.isArray(currentTemples) && currentTemples.length > 0
-          ? currentTemples
-          : [...ELIGIBLE_NOTIFICATION_TEMPLES]
-      );
+      const eligible = currentTemples?.filter(temple => ELIGIBLE_NOTIFICATION_TEMPLES.includes(temple));
+      setSelectedTemples(eligible?.length ? eligible : [...ELIGIBLE_NOTIFICATION_TEMPLES]);
+      setActionError(false);
     }
   }, [isOpen, currentTemples]);
 
@@ -47,7 +46,7 @@ export default function NotificationPreferencesModal({
       locationTe: 'తిరుచానూరు, తిరుపతి',
       icon: '🌸'
     }
-  ];
+  ].filter(temple => ELIGIBLE_NOTIFICATION_TEMPLES.includes(temple.id));
 
   const handleToggleTemple = (templeId) => {
     setSelectedTemples((prev) => {
@@ -60,26 +59,28 @@ export default function NotificationPreferencesModal({
   };
 
   const handleSave = async () => {
-    if (selectedTemples.length === 0 || isSubmitting) return;
+    if (selectedTemples.length === 0 || isSubmitting || isDisabling) return;
+    setActionError(false);
     setIsSubmitting(true);
     try {
       await onSave(selectedTemples);
       onClose();
-    } catch (e) {
-      console.error('Error saving notification preferences:', e);
+    } catch {
+      setActionError(true);
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleDisable = async () => {
-    if (isDisabling) return;
+    if (isDisabling || isSubmitting) return;
+    setActionError(false);
     setIsDisabling(true);
     try {
       await onDisable();
       onClose();
-    } catch (e) {
-      console.error('Error disabling notifications:', e);
+    } catch {
+      setActionError(true);
     } finally {
       setIsDisabling(false);
     }
@@ -204,6 +205,14 @@ export default function NotificationPreferencesModal({
                 : 'దయచేసి నోటిఫికేషన్‌ల కోసం కనీసం ఒక ఆలయాన్ని ఎంచుకోండి.'}
             </span>
           </div>
+        )}
+
+        {actionError && (
+          <p role="alert" className="text-sm text-red-600 dark:text-red-400">
+            {lang === 'en'
+              ? 'Could not save notification settings. Check your browser permissions and try again.'
+              : 'నోటిఫికేషన్ సెట్టింగ్‌లను సేవ్ చేయలేకపోయాము. బ్రౌజర్ అనుమతులను తనిఖీ చేసి మళ్లీ ప్రయత్నించండి.'}
+          </p>
         )}
 
         {/* Modal Actions */}
