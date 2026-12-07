@@ -26,8 +26,13 @@ const fakeUser = {
   app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z", factors: [],
 };
 const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
-const jwt = aal => [b64({ alg: "HS256", typ: "JWT" }), b64({ sub: id, aal, exp: Math.floor(Date.now()/1000)+3600 }), "fixture"].join(".");
-const tokens = aal => ({ access_token: jwt(aal), refresh_token: "synthetic-fixture", expires_in: 3600, token_type: "bearer", user: fakeUser });
+let issuance = 0;
+let lifetime = 3600;
+const tokens = (aal, seconds = lifetime) => {
+  const exp = Math.floor(Date.now() / 1000) + seconds;
+  const access_token = [b64({ alg: "HS256", typ: "JWT" }), b64({ sub: id, aal, exp, jti: ++issuance }), "fixture"].join(".");
+  return { access_token, refresh_token: "synthetic-fixture", expires_in: seconds, expires_at: exp, token_type: "bearer", user: fakeUser };
+};
 
 async function assertReadable(locator) {
   const ratio = await locator.evaluate(element => {
@@ -58,11 +63,20 @@ let browser;
 let challengeCount = 0;
 let expired = false;
 let pendingFactor;
+let holdStatus;
+let holdRefresh;
+const verifiedFactors = [];
 try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
   const theme = process.env.MFA_TEST_THEME === "dark" ? "dark" : "light";
-  await context.addInitScript(theme => localStorage.setItem("tirumala_theme_mode_v2", JSON.stringify(theme)), theme);
+  await context.addInitScript(theme => {
+    localStorage.setItem("tirumala_theme_mode_v2", JSON.stringify(theme));
+    localStorage.setItem("tirumala_feedback_submissions", JSON.stringify([{
+      id: "synthetic-feedback", refNumber: "FIXTURE-1", title: "Private fixture feedback",
+      description: "Protected browser-local content", feedbackType: "Feature Request", status: "New",
+    }]));
+  }, theme);
   await context.route("**/*", async route => {
     const req = route.request();
     const u = new URL(req.url());
@@ -77,7 +91,10 @@ try {
     let json = [];
     let status = 200;
     switch(u.pathname) {
-      case "/auth/v1/token": json = tokens("aal1"); break;
+      case "/auth/v1/token":
+        if (u.searchParams.get("grant_type") === "refresh_token" && holdRefresh) await holdRefresh;
+        json = tokens("aal1");
+        break;
       case "/auth/v1/user": json = fakeUser; break;
       case "/rest/v1/rpc/admin_mfa_status": {
         if (expired) {
@@ -87,6 +104,9 @@ try {
         }
         const token = (req.headers().authorization || "").split(" ")[1];
         const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString());
+        const wait = holdStatus;
+        holdStatus = null;
+        if (wait) await wait();
         json = claims.aal === "aal2" ? "verified" : "challenge";
         break;
       }
@@ -109,6 +129,7 @@ try {
             pendingFactor.status = "verified";
             pendingFactor = null;
           }
+          verifiedFactors.push(u.pathname.split("/")[4]);
           json = tokens("aal2");
         } else {
           status = 400;
@@ -120,21 +141,50 @@ try {
   });
 
   const page = await context.newPage();
-  await page.goto(base);
-  await page.locator('button[title="Admin Login"]').click();
-  await page.getByPlaceholder("Enter admin username").fill(fakeUser.email);
-  await page.locator('input[type="password"]').fill("synthetic-password");
-  await page.getByRole("button", { name: "Unlock Admin Edit Mode" }).click();
-  await page.getByRole("heading", { name: "Administrator authenticator" }).waitFor();
-  assert.equal(await page.locator("body").evaluate(body => body.classList.contains("light-theme")), theme === "light");
-  await assertReadable(page.getByRole("heading", { name: "Administrator authenticator" }));
-  if (process.env.EXPECT_ADMIN_MFA_REQUIRED === "true") {
-    assert.equal(await page.getByRole("button", { name: "Push Alerts" }).count(), 0);
-  } else {
-    await page.getByRole("button", { name: "Continue with password" }).click();
-    await page.locator('button[title="Admin Login"], button[title="Admin Portal"]').first().click();
-    await page.getByRole("heading", { name: "Administrator authenticator" }).waitFor();
+  await page.clock.install();
+  const authenticator = page.getByRole("heading", { name: "Administrator authenticator" });
+  const alerts = page.getByRole("button", { name: "Push Alerts", exact: true });
+  const inbox = page.getByRole("button", { name: /Devotee Inbox/ }).last();
+  async function passwordLogin() {
+    await page.locator('button[title="Admin Login"]').click();
+    await page.getByPlaceholder("Enter admin username").fill(fakeUser.email);
+    await page.locator('input[type="password"]').fill("synthetic-password");
+    await page.getByRole("button", { name: "Unlock Admin Edit Mode" }).click();
+    await authenticator.waitFor();
   }
+  async function assertLocked() {
+    for (const locator of [
+      alerts, inbox, page.getByRole("button", { name: "Continue with password" }),
+      page.getByRole("button", { name: "Manage authenticators" }),
+      page.getByRole("button", { name: "Export CSV" }),
+      page.getByText("Private fixture feedback", { exact: true }),
+      page.getByRole("heading", { name: "Update Feedback #FIXTURE-1" }),
+    ]) await locator.waitFor({ state: "hidden" });
+  }
+  async function changeSession(event, session) {
+    await page.evaluate(({ event, session }) => {
+      const key = Object.keys(localStorage).find(item => /^sb-.*-auth-token$/.test(item)) || "sb-push-fixture-auth-token";
+      const channel = new BroadcastChannel(key);
+      if (session) localStorage.setItem(key, JSON.stringify(session));
+      else localStorage.removeItem(key);
+      channel.postMessage({ event, session });
+      channel.close();
+    }, { event, session });
+  }
+  async function verifyCode() {
+    await page.getByLabel("Six-digit code").fill("123456");
+    await page.getByRole("button", { name: "Verify", exact: true }).click();
+    await alerts.waitFor();
+  }
+
+  await page.goto(base);
+  await passwordLogin();
+  assert.equal(await page.locator("body").evaluate(body => body.classList.contains("light-theme")), theme === "light");
+  await assertReadable(authenticator);
+  await assertLocked();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await authenticator.waitFor({ state: "hidden" });
+  await passwordLogin();
   const setup = page.getByRole("button", { name: "Set up an authenticator" });
   await setup.waitFor();
   await assertReadable(setup);
@@ -143,9 +193,8 @@ try {
   await page.getByLabel("Six-digit code").fill("000000");
   await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.getByText("Verification failed.", { exact: false }).waitFor();
-  await page.getByLabel("Six-digit code").fill("123456");
-  await page.getByRole("button", { name: "Verify", exact: true }).click();
-  await page.getByRole("button", { name: "Push Alerts" }).waitFor();
+  await assertLocked();
+  await verifyCode();
   const manage = page.getByRole("button", { name: "Manage authenticators" });
   await manage.waitFor();
   await assertReadable(manage);
@@ -170,15 +219,65 @@ try {
   await page.getByRole("button", { name: "Manage authenticators" }).waitFor();
   assert.equal(challengeCount, 3);
   assert.deepEqual(fakeUser.factors.map(factor => factor.friendly_name), ["Primary authenticator", "Spare authenticator"]);
-  expired = true;
-  const denied = page.waitForResponse(response => response.url().endsWith("/rpc/admin_mfa_status") && response.status() === 401);
+
+  // A stale successful access response must not reopen a downgraded session.
+  await inbox.click();
+  await page.getByText("Private fixture feedback", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Update", exact: true }).click();
+  await page.getByRole("heading", { name: "Update Feedback #FIXTURE-1" }).waitFor();
+  let releaseStatus;
+  let sawOldRequest;
+  const oldRequestStarted = new Promise(resolve => { sawOldRequest = resolve; });
+  const oldRequestHeld = new Promise(resolve => { releaseStatus = resolve; });
+  holdStatus = () => { sawOldRequest(); return oldRequestHeld; };
+  await changeSession("TOKEN_REFRESHED", tokens("aal2"));
+  await oldRequestStarted;
+  await changeSession("TOKEN_REFRESHED", tokens("aal1"));
+  await authenticator.waitFor();
+  await assertLocked();
+  const staleResponse = page.waitForResponse(async response =>
+    response.url().endsWith("/rpc/admin_mfa_status") && response.ok() && await response.json() === "verified");
+  releaseStatus();
+  await staleResponse;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await assertLocked();
+
   await page.reload();
-  await denied;
+  await page.locator('button[title="Admin Login"]').click();
+  await authenticator.waitFor();
+  await assertLocked();
+  await page.locator("form").filter({ has: authenticator }).getByRole("combobox").selectOption({ label: "Primary authenticator" });
+  await verifyCode();
+  assert.equal(verifiedFactors.at(-1), "fixture-factor-1");
+  await changeSession("SIGNED_OUT", null);
+  await assertLocked();
+  await page.reload();
+  await passwordLogin();
+  await page.locator("form").filter({ has: authenticator }).getByRole("combobox").selectOption({ label: "Spare authenticator" });
+  lifetime = 180;
+  await verifyCode();
+  assert.equal(verifiedFactors.at(-1), "fixture-factor-2");
+
+  // Advance past JWT expiry while refresh is stalled to exercise the local cutoff.
+  let finishRefresh;
+  holdRefresh = new Promise(resolve => { finishRefresh = resolve; });
+  await page.clock.fastForward(181000);
+  await assertLocked();
+  expired = true;
+  finishRefresh();
+  holdRefresh = null;
+
+  // A server-denied AAL2 token on refresh must also fail closed.
+  await page.addInitScript(session => localStorage.setItem("sb-push-fixture-auth-token", JSON.stringify(session)), tokens("aal2", 3600));
+  await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/rpc/admin_mfa_status") && response.status() === 401),
+    page.reload(),
+  ]);
   const adminButton = page.locator('button[title="Admin Login"]');
   await adminButton.click();
   await page.getByText("This session is not authorized for administrator access.").waitFor();
   assert.equal(await page.getByRole("button", { name: "Push Alerts" }).count(), 0);
-  console.log("PASS primary enrollment, same-session recheck, pending spare resumption and expired-token denial.");
+  console.log("PASS strict MFA admission, feedback isolation, both authenticator selections, session changes, refresh and expiry.");
 } finally {
   await browser?.close();
   await new Promise(resolveClose => server.close(resolveClose));

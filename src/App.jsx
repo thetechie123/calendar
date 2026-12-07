@@ -753,6 +753,7 @@ export default function App() {
       {adminModalMode && (
         <Suspense fallback={null}>
           <AdminPortalModal
+            key={isAdminLoggedIn ? "admitted" : "authentication"}
             mode={adminModalMode}
             onClose={() => setAdminModalMode(null)}
             lang={lang}
@@ -767,7 +768,7 @@ export default function App() {
             completeMfa={completeMfa}
             logout={logout}
             targetEvent={targetEventToEdit}
-            feedbackList={safeFeedbackList}
+            feedbackList={isAdminLoggedIn ? safeFeedbackList : undefined}
             onUpdateFeedback={handleUpdateFeedback}
             onDeleteFeedback={handleDeleteFeedback}
             targetGlossaryTerm={targetGlossaryTermToEdit}

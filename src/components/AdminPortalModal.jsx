@@ -145,6 +145,18 @@ useEffect(() => {
     setLastSyncTime(result.timestamp);
   };
 
+  async function handleClose() {
+    if (adminMfaStatus === 'challenge' || adminMfaStatus === 'checking') {
+      try {
+        await logout();
+      } catch {
+        setAuthError('Could not sign out. Try again.');
+        return;
+      }
+    }
+    onClose();
+  }
+
 const handleLogin = async (e) => {
   e.preventDefault();
   setAuthError('');
@@ -207,13 +219,14 @@ const handleLogin = async (e) => {
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay" onClick={handleClose}>
       <div
         className="glass-card max-w-2xl w-full p-6 relative animate-slide-up bg-[#0B0E14] border-2 border-[#FFD700] shadow-2xl rounded-2xl space-y-4 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <button
-          onClick={onClose}
+          onClick={handleClose}
+          aria-label="Close administrator dialog"
           className="absolute top-4 right-4 text-[#94A3B8] hover:text-[#FFD700] p-1.5 rounded-full bg-[#141923] border border-[#D4AF37]/30"
         >
           <X className="w-5 h-5" />
@@ -321,34 +334,26 @@ const handleLogin = async (e) => {
         )}
 
         {/* 1. LOGIN MODE */}
-        {adminMfaStatus === 'verified' && !manageAuthenticators && (
+        {isAdminLoggedIn && !manageAuthenticators && (
           <button type="button"
             className={`text-sm underline ${themeMode === 'light' ? 'text-amber-800' : 'text-amber-300'}`}
             onClick={() => setManageAuthenticators(true)}>
             Manage authenticators
           </button>
         )}
-        {(adminMfaStatus === 'challenge' || (adminMfaStatus === 'verified' && manageAuthenticators)) && (
+        {(adminMfaStatus === 'challenge' || (isAdminLoggedIn && manageAuthenticators)) && (
           <AdminTotp
             key={adminMfaStatus}
             themeMode={themeMode}
-            allowAdditional={adminMfaStatus === 'verified'}
-            canContinue={adminMfaStatus === 'challenge' && isAdminLoggedIn}
+            allowAdditional={isAdminLoggedIn}
             onVerified={async () => {
               const verified = await completeMfa();
               if (verified) setManageAuthenticators(false);
               return verified;
             }}
             onCancel={async () => {
-              if (adminMfaStatus === 'verified') {
-                setManageAuthenticators(false);
-                return;
-              }
-              if (isAdminLoggedIn) {
-                onClose();
-                return;
-              }
-              try { await logout(); onClose(); } catch { setAuthError('Could not sign out. Try again.'); }
+              if (isAdminLoggedIn) setManageAuthenticators(false);
+              else await handleClose();
             }}
           />
         )}
@@ -447,7 +452,7 @@ const handleLogin = async (e) => {
   />
 )}
 
-{activeAdminTab === "edit-glossary" && (
+{isAdminLoggedIn && activeAdminTab === "edit-glossary" && (
   <>
     <div className="flex justify-end">
       <button
@@ -495,7 +500,7 @@ const handleLogin = async (e) => {
 )}
 
       {/* YOUTUBE LIVE STREAM CONFIGURATION TAB */}
-        {activeAdminTab === "youtube-live" && (
+        {isAdminLoggedIn && activeAdminTab === "youtube-live" && (
   <AdminYoutubeSettings
     youtubeInput={youtubeInput}
     setYoutubeInput={setYoutubeInput}
@@ -513,7 +518,7 @@ const handleLogin = async (e) => {
 )}
 
         {/* FEEDBACK EDIT MODAL POPUP */}
-        {selectedFeedbackItem && (
+        {isAdminLoggedIn && selectedFeedbackItem && (
           <div className="modal-overlay z-50" onClick={() => setSelectedFeedbackItem(null)}>
             <div
               className="glass-card p-5 border-2 border-[#FFD700] max-w-md w-full bg-[#0B0E14] space-y-3 rounded-2xl"
@@ -572,7 +577,7 @@ const handleLogin = async (e) => {
         )}
 
         {/* SCREENSHOT LIGHTBOX MODAL POPUP */}
-        {viewingScreenshotModal && (
+        {isAdminLoggedIn && viewingScreenshotModal && (
           <div className="modal-overlay z-50" onClick={() => setViewingScreenshotModal(null)}>
             <div className="glass-card p-3 border-2 border-[#FFD700] max-w-lg w-full bg-[#0B0E14] text-center rounded-2xl relative" onClick={(e) => e.stopPropagation()}>
               <button onClick={() => setViewingScreenshotModal(null)} className="absolute top-2 right-2 text-white bg-black/60 p-1.5 rounded-full text-xs">✕</button>

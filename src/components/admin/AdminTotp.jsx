@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../../utils/supabaseClient";
 
-export default function AdminTotp({ allowAdditional, canContinue, onVerified, onCancel, themeMode }) {
+export default function AdminTotp({ allowAdditional, onVerified, onCancel, themeMode }) {
   const [factors, setFactors] = useState(null);
   const [unfinishedFactors, setUnfinishedFactors] = useState([]);
   const [factorId, setFactorId] = useState("");
@@ -112,7 +112,7 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
       <div className="flex gap-4">
         {factorId && <button disabled={busy || code.length !== 6} type="submit" className="rounded bg-amber-400 p-2 text-stone-950">Verify</button>}
         <button type="button" onClick={onCancel} disabled={busy} className="p-2 underline">
-          {canContinue ? "Continue with password" : "Cancel"}
+          {allowAdditional ? "Cancel" : "Sign out"}
         </button>
       </div>
     </form>
