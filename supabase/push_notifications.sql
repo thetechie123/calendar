@@ -2,6 +2,18 @@
 -- TIRUMALA VERSE — WEB PUSH NOTIFICATION DATABASE ARCHITECTURE
 -- ============================================================
 
+BEGIN;
+DO $preserve_enforcement$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_policies WHERE schemaname = 'public' AND policyname = 'admin_mfa_insert'
+  ) THEN
+    RAISE EXCEPTION 'Administrator MFA is already enforced. Use a targeted migration to preserve the active policies.';
+  END IF;
+END $preserve_enforcement$;
+
+-- SET LOCAL tirumala.admin_uid = '<verified Auth user UUID>';
+
 -- 1. PUSH SUBSCRIPTIONS TABLE
 CREATE TABLE IF NOT EXISTS public.push_subscriptions (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -40,101 +52,7 @@ CREATE POLICY "No direct client select" ON public.push_subscriptions FOR SELECT 
 CREATE POLICY "No direct client update" ON public.push_subscriptions FOR UPDATE TO anon, authenticated USING (false);
 CREATE POLICY "No direct client delete" ON public.push_subscriptions FOR DELETE TO anon, authenticated USING (false);
 
--- 2. HARDENED REGISTRATION RPC WITH TEMPLE FILTERING & VALIDATION
-DROP FUNCTION IF EXISTS public.register_push_subscription(TEXT, TEXT, TEXT, TEXT);
-
-CREATE OR REPLACE FUNCTION public.register_push_subscription(
-    p_endpoint TEXT,
-    p_p256dh TEXT,
-    p_auth TEXT,
-    p_user_agent TEXT DEFAULT NULL,
-    p_subscribed_temples TEXT[] DEFAULT ARRAY['tirumala-main', 'tiruchanur']
-)
-RETURNS UUID
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-DECLARE
-    v_id UUID;
-    v_filtered_temples TEXT[];
-BEGIN
-    IF p_endpoint IS NULL OR length(trim(p_endpoint)) < 20 OR
-       p_p256dh IS NULL OR length(trim(p_p256dh)) < 10 OR
-       p_auth IS NULL OR length(trim(p_auth)) < 5 THEN
-        RAISE EXCEPTION 'Invalid push subscription parameters.';
-    END IF;
-
-    -- Validate and filter supplied temple preferences:
-    -- STRICT ELIGIBILITY: Allow ONLY 'tirumala-main' and 'tiruchanur'. Discard all other temple IDs.
-    IF p_subscribed_temples IS NOT NULL AND array_length(p_subscribed_temples, 1) > 0 THEN
-        SELECT ARRAY_AGG(DISTINCT t) INTO v_filtered_temples
-        FROM unnest(p_subscribed_temples) AS t
-        WHERE t IN ('tirumala-main', 'tiruchanur');
-    END IF;
-
-    -- Default to both eligible temples if no valid preferences remain or if omitted
-    IF v_filtered_temples IS NULL OR array_length(v_filtered_temples, 1) IS NULL THEN
-        v_filtered_temples := ARRAY['tirumala-main', 'tiruchanur'];
-    END IF;
-
-    INSERT INTO public.push_subscriptions (
-        endpoint,
-        p256dh,
-        auth,
-        user_agent,
-        is_active,
-        failure_count,
-        updated_at,
-        subscribed_temples
-    )
-    VALUES (
-        trim(p_endpoint),
-        trim(p_p256dh),
-        trim(p_auth),
-        left(p_user_agent, 255),
-        true,
-        0,
-        now(),
-        v_filtered_temples
-    )
-    ON CONFLICT (endpoint) DO UPDATE SET
-        p256dh = EXCLUDED.p256dh,
-        auth = EXCLUDED.auth,
-        user_agent = EXCLUDED.user_agent,
-        is_active = true,
-        failure_count = 0,
-        updated_at = now(),
-        subscribed_temples = EXCLUDED.subscribed_temples
-    RETURNING id INTO v_id;
-
-    RETURN v_id;
-END;
-$$;
-
-GRANT EXECUTE ON FUNCTION public.register_push_subscription(TEXT, TEXT, TEXT, TEXT, TEXT[]) TO anon, authenticated;
-
--- 3. HARDENED UNSUBSCRIBE RPC
-CREATE OR REPLACE FUNCTION public.unsubscribe_push_subscription(p_endpoint TEXT)
-RETURNS BOOLEAN
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
-BEGIN
-    IF p_endpoint IS NULL OR length(trim(p_endpoint)) < 20 THEN
-        RETURN false;
-    END IF;
-
-    UPDATE public.push_subscriptions
-    SET is_active = false, updated_at = now()
-    WHERE endpoint = trim(p_endpoint);
-
-    RETURN FOUND;
-END;
-$$;
-
-GRANT EXECUTE ON FUNCTION public.unsubscribe_push_subscription(TEXT) TO anon, authenticated;
+-- Install the ownership RPCs from push_subscription_ownership.sql.
 
 -- 4. DUPLICATE PREVENTION LOG TABLE
 CREATE TABLE IF NOT EXISTS public.notification_dispatch_logs (
@@ -177,46 +95,40 @@ ALTER TABLE public.admin_custom_notifications ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "No anon access custom notifications"
     ON public.admin_custom_notifications FOR ALL TO anon USING (false);
 
--- Strict Admin RLS: Only authorized admin account can SELECT/INSERT
-CREATE POLICY "Admin select custom notifications"
-    ON public.admin_custom_notifications FOR SELECT TO authenticated
-    USING (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
-
-CREATE POLICY "Admin insert custom notifications"
-    ON public.admin_custom_notifications FOR INSERT TO authenticated
-    WITH CHECK (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
-
--- 6. SUBSCRIBER COUNT SECURE RPC
-CREATE OR REPLACE FUNCTION public.get_active_push_subscriptions_count()
-RETURNS INT
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = public, pg_temp
-AS $$
+-- Project-specific authorization is resolved once at installation time.
+DO $push_admin$
 DECLARE
-    v_count INT;
+    admin_uid uuid := nullif(current_setting('tirumala.admin_uid', true), '')::uuid;
+    admin_check text;
 BEGIN
-    IF auth.uid() IS NULL OR (
-        auth.uid() != '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid AND
-        coalesce(auth.jwt() ->> 'email', '') != 'admin@thetirumalaverse.in'
-    ) THEN
-        RAISE EXCEPTION 'Access denied. Only authorized admin can query subscriber counts.';
+    IF admin_uid IS NULL OR NOT EXISTS (SELECT FROM auth.users WHERE id = admin_uid) THEN
+        RAISE EXCEPTION 'Set tirumala.admin_uid privately to the verified administrator before applying this SQL';
     END IF;
-
-    SELECT COUNT(*)::INT INTO v_count
-    FROM public.push_subscriptions
-    WHERE is_active = true;
-
-    RETURN v_count;
+    admin_check := format('(SELECT auth.uid()) = %L::uuid', admin_uid);
+    EXECUTE format('CREATE POLICY "Admin select custom notifications" ON public.admin_custom_notifications FOR SELECT TO authenticated USING (%s)', admin_check);
+    EXECUTE format('CREATE POLICY "Admin insert custom notifications" ON public.admin_custom_notifications FOR INSERT TO authenticated WITH CHECK (%s)', admin_check);
+    EXECUTE format($definition$
+        CREATE OR REPLACE FUNCTION public.get_active_push_subscriptions_count()
+        RETURNS int LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $body$
+        BEGIN
+            IF (%1$s) IS NOT TRUE THEN
+                RAISE EXCEPTION 'Access denied. Only the authorized admin can query subscriber counts.';
+            END IF;
+            RETURN (SELECT count(*)::int FROM public.push_subscriptions WHERE is_active = true);
+        END;
+        $body$;
+    $definition$, admin_check);
 END;
-$$;
+$push_admin$;
 
+REVOKE ALL PRIVILEGES ON TABLE public.push_subscriptions, public.notification_dispatch_logs,
+    public.admin_custom_notifications FROM PUBLIC, anon, authenticated;
+GRANT SELECT, INSERT ON TABLE public.admin_custom_notifications TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON TABLE public.push_subscriptions, public.admin_custom_notifications TO service_role;
+GRANT SELECT, INSERT ON TABLE public.notification_dispatch_logs TO service_role;
+
+REVOKE EXECUTE ON FUNCTION public.get_active_push_subscriptions_count()
+    FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_active_push_subscriptions_count() TO authenticated;
 
 -- 7. ATOMIC DISPATCH CLAIM RPC (Per Subscription)
@@ -270,3 +182,13 @@ BEGIN
     RETURN v_updated > 0;
 END;
 $$;
+
+REVOKE EXECUTE ON FUNCTION public.claim_admin_notification(uuid)
+    FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.claim_notification_dispatch(text, text, uuid)
+    FROM PUBLIC, anon, authenticated;
+
+GRANT EXECUTE ON FUNCTION public.claim_admin_notification(uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.claim_notification_dispatch(text, text, uuid) TO service_role;
+
+COMMIT;

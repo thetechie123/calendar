@@ -1,5 +1,14 @@
 -- Apply after the base push schema and notification_claim_permissions.sql.
 BEGIN;
+DO $preserve_enforcement$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_policies WHERE schemaname = 'public' AND policyname = 'admin_mfa_insert'
+  ) THEN
+    RAISE EXCEPTION 'Administrator MFA is already enforced. Use a targeted migration to preserve the active policies.';
+  END IF;
+END $preserve_enforcement$;
+
 SET LOCAL lock_timeout = '5s';
 
 CREATE SCHEMA IF NOT EXISTS push_security;

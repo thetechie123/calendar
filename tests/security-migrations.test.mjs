@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+// Run only against a fresh in-memory PostgreSQL fixture.
+const { PGlite } = await import(process.env.TIRUMALA_PGLITE_MODULE || "@electric-sql/pglite");
+
+const db = new PGlite();
+const admin = "00000000-0000-4000-8000-000000000001";
+const other = "00000000-0000-4000-8000-000000000002";
+const releaseSql = new URL("../supabase/", import.meta.url);
+const root = releaseSql;
+const staging = releaseSql;
+const apply = (base, file) => db.exec(readFileSync(new URL(file, base), "utf8"));
+const value = async (statement) => Object.values((await db.query(statement)).rows[0])[0];
+
+async function become(role, subject, aal) {
+  await db.exec("RESET ROLE; SET ROLE " + role);
+  await db.query("SELECT set_config('request.jwt.claims',$1,false)", [JSON.stringify({ sub: subject, aal })]);
+}
+
+try {
+  await db.exec(`
+    CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS; CREATE ROLE supabase_admin;
+    CREATE SCHEMA auth; CREATE SCHEMA storage;
+    CREATE TABLE auth.users(id uuid PRIMARY KEY);
+    CREATE TABLE auth.mfa_factors(user_id uuid, factor_type text, status text);
+    CREATE TABLE auth.sessions(user_id uuid, created_at timestamptz);
+    CREATE TABLE auth.refresh_tokens(user_id text, created_at timestamptz, revoked boolean);
+    CREATE TABLE auth.audit_log_entries(created_at timestamptz, payload jsonb);
+    INSERT INTO auth.users VALUES ('${admin}'), ('${other}');
+    CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE AS $$
+      SELECT coalesce(nullif(current_setting('request.jwt.claims',true),'')::jsonb,'{}'::jsonb)
+    $$;
+    CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT (auth.jwt()->>'sub')::uuid $$;
+    GRANT USAGE ON SCHEMA auth, storage TO anon, authenticated, service_role;
+    CREATE TABLE storage.objects(bucket_id text, name text);
+    ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON storage.objects TO anon, authenticated;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon, authenticated, service_role;
+    ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
+    ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT SELECT ON TABLES TO anon;
+    CREATE TABLE public.events(id integer PRIMARY KEY);
+    CREATE TABLE public.glossary(id integer PRIMARY KEY);
+    INSERT INTO public.events VALUES (1); INSERT INTO public.glossary VALUES (1);
+    ALTER TABLE public.events ENABLE ROW LEVEL SECURITY; ALTER TABLE public.glossary ENABLE ROW LEVEL SECURITY;
+    SELECT set_config('tirumala.admin_uid','${admin}',false);
+  `);
+
+  const managedDefaults = await value(`SELECT defaclacl::text FROM pg_default_acl WHERE defaclrole='supabase_admin'::regrole`);
+  for (const name of [
+    "application_base_policies.sql", "application_default_client_permissions.sql", "token_tables.sql", "token_faqs.sql",
+    "push_notifications.sql", "event_notifications_phase1.sql", "event_timing_fields.sql",
+    "token_write_permissions.sql", "notification_claim_permissions.sql", "application_client_permissions.sql",
+    "application_default_client_permissions.sql",
+  ]) await apply(root, name);
+
+  assert.equal(await value(`SELECT defaclacl::text FROM pg_default_acl WHERE defaclrole='supabase_admin'::regrole`), managedDefaults);
+  assert.equal(await value("SELECT count(*) FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid WHERE n.nspname='public' AND c.relkind='r' AND (has_table_privilege('anon',c.oid,'TRUNCATE') OR has_table_privilege('authenticated',c.oid,'TRUNCATE'))"), 0);
+  assert.equal(await value("SELECT has_table_privilege('anon','public.push_subscriptions','SELECT')"), false);
+  assert.equal(await value("SELECT has_table_privilege('authenticated','public.admin_custom_notifications','INSERT')"), true);
+  assert.equal(await value("SELECT has_function_privilege('service_role','public.claim_admin_notification(uuid)','EXECUTE')"), true);
+  await become("authenticated", admin, "aal1");
+  assert.equal(await value("SELECT public.get_active_push_subscriptions_count()"), 0);
+  await become("authenticated", other, "aal1");
+  await assert.rejects(db.query("SELECT public.get_active_push_subscriptions_count()"), {code:"P0001"});
+
+  await db.exec("RESET ROLE");
+  await apply(staging, "push_subscription_ownership.sql");
+  await apply(staging, "admin_mfa_admission.sql");
+  await become("authenticated", admin, "aal1");
+  assert.equal(await value("SELECT public.admin_mfa_status()"), "challenge");
+  await become("authenticated", other, "aal2");
+  assert.equal(await value("SELECT public.admin_mfa_status()"), "denied");
+  await db.exec("RESET ROLE");
+  await assert.rejects(apply(staging, "admin_mfa_enforcement.sql"), /Verify two administrator TOTP/);
+  await db.exec("ROLLBACK");
+  await db.query("INSERT INTO auth.mfa_factors VALUES ($1,'totp','verified')",[admin]);
+  await assert.rejects(apply(staging, "admin_mfa_enforcement.sql"), /Verify two administrator TOTP/);
+  await db.exec("ROLLBACK");
+  await db.query("INSERT INTO auth.mfa_factors VALUES ($1,'totp','verified')",[admin]);
+  await apply(staging, "admin_mfa_enforcement.sql");
+  await apply(staging, "admin_mfa_enforcement.sql");
+  assert.equal(await value("SELECT count(*)::int FROM pg_policies WHERE schemaname='public' AND permissive='RESTRICTIVE' AND policyname IN ('admin_mfa_insert','admin_mfa_update','admin_mfa_delete')"), 18);
+  assert.equal(await value("SELECT count(*)::int FROM pg_policies WHERE schemaname='public' AND policyname IN ('Admin select token_faqs','Admin select custom notifications') AND qual LIKE '%aal2%'"), 2);
+  assert.equal(await value("SELECT count(*)::int FROM pg_policies WHERE schemaname='storage' AND permissive='RESTRICTIVE' AND policyname LIKE 'app_event_photos_mfa_%'"), 3);
+  assert.equal(await value("SELECT count(*)::int FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind='r' AND c.relrowsecurity"), 8);
+  assert.equal(await value("SELECT has_function_privilege('service_role','public.claim_notification_dispatch(text,text,uuid)','EXECUTE') AND NOT has_function_privilege('anon','public.claim_notification_dispatch(text,text,uuid)','EXECUTE') AND NOT has_function_privilege('authenticated','public.claim_notification_dispatch(text,text,uuid)','EXECUTE')"), true);
+  const tableGrants = {
+    events: ["SELECT", "SELECT,INSERT,UPDATE,DELETE"],
+    glossary: ["SELECT", "SELECT,INSERT,UPDATE,DELETE"],
+    token_faqs: ["SELECT", "SELECT,INSERT,UPDATE,DELETE"],
+    token_days: ["SELECT", "SELECT,INSERT,UPDATE,DELETE"],
+    token_observations: ["SELECT", "SELECT,INSERT,UPDATE,DELETE"],
+    admin_custom_notifications: ["", "SELECT,INSERT"],
+    push_subscriptions: ["", ""],
+    notification_dispatch_logs: ["", ""],
+  };
+  const clientRoles = ["anon", "authenticated"];
+  for (const [table, expected] of Object.entries(tableGrants)) {
+    for (const [i, role] of clientRoles.entries()) {
+      for (const privilege of ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"]) {
+        const column = ["SELECT", "INSERT", "UPDATE", "REFERENCES"].includes(privilege);
+        const { rows: [actual] } = await db.query(
+          "SELECT has_table_privilege($1,$2,$3) AS whole, CASE WHEN $4 THEN has_any_column_privilege($1,$2,$3) ELSE NULL END AS column",
+          [role, "public." + table, privilege, column],
+        );
+        const allowed = expected[i].split(",").includes(privilege);
+        assert.equal(actual.whole, allowed, role + " " + table + " " + privilege);
+        if (column) assert.equal(actual.column, allowed, role + " " + table + " column " + privilege);
+      }
+    }
+  }
+  const functionGrants = {
+    "claim_admin_notification(uuid)": [false, false, true],
+    "claim_notification_dispatch(text,text,uuid)": [false, false, true],
+    "get_active_push_subscriptions_count()": [false, true, false],
+    "admin_mfa_status()": [false, true, false],
+    "get_owned_push_subscription(text,text)": [true, true, false],
+    "register_owned_push_subscription(text,text,text,text,text[])": [true, true, false],
+    "change_owned_push_subscription(text,text,bigint,text[])": [true, true, false],
+  };
+  for (const [signature, expected] of Object.entries(functionGrants)) {
+    const { rows: [actual] } = await db.query(
+      "SELECT has_function_privilege('anon',p.oid,'execute') AS anon, has_function_privilege('authenticated',p.oid,'execute') AS authenticated, has_function_privilege('service_role',p.oid,'execute') AS worker, EXISTS (SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE') AS public FROM pg_proc p WHERE p.oid=$1::regprocedure",
+      ["public." + signature],
+    );
+    assert.deepEqual([actual.anon, actual.authenticated, actual.worker, actual.public], [...expected,false], signature);
+  }
+  await db.exec("CREATE POLICY unexpected_token_write ON public.token_days AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true); CREATE POLICY unexpected_glossary_write ON public.glossary AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true); CREATE POLICY unexpected_storage_write ON storage.objects AS PERMISSIVE FOR ALL TO PUBLIC USING (true) WITH CHECK (true)");
+  await db.exec("INSERT INTO public.token_days(issuance_date) VALUES ('2026-01-02'); INSERT INTO public.token_observations(token_day_id) SELECT id FROM public.token_days WHERE issuance_date='2026-01-02'");
+
+  await db.exec(`
+    INSERT INTO public.token_faqs(id,question,answer,is_active)
+      VALUES ('review-active','fixture','fixture',true), ('review-inactive','fixture','fixture',false);
+    INSERT INTO public.admin_custom_notifications(title,body) VALUES ('review-protected','fixture');
+    CREATE POLICY unexpected_faq_select ON public.token_faqs FOR SELECT TO PUBLIC USING (true);
+    CREATE POLICY unexpected_faq_all ON public.token_faqs FOR ALL TO PUBLIC USING (true) WITH CHECK (true);
+    CREATE POLICY unexpected_notifications_select ON public.admin_custom_notifications FOR SELECT TO PUBLIC USING (true);
+    CREATE POLICY unexpected_notifications_all ON public.admin_custom_notifications FOR ALL TO PUBLIC USING (true) WITH CHECK (true);
+    GRANT SELECT(title) ON public.admin_custom_notifications TO anon;
+  `);
+  const verifyProtectedReads = async (role, subject, aal, protectedAllowed) => {
+    await become(role, subject, aal);
+    assert.equal(await value("SELECT EXISTS(SELECT 1 FROM public.token_faqs WHERE id='review-active')"), true);
+    assert.equal(await value("SELECT EXISTS(SELECT 1 FROM public.token_faqs WHERE id='review-inactive')"), protectedAllowed);
+    assert.equal(await value("SELECT EXISTS(SELECT title FROM public.admin_custom_notifications WHERE title='review-protected')"), protectedAllowed);
+    await db.exec("RESET ROLE");
+  };
+  await verifyProtectedReads("anon", null, "aal1", false);
+  await verifyProtectedReads("authenticated", other, "aal1", false);
+  await verifyProtectedReads("authenticated", other, "aal2", false);
+  await verifyProtectedReads("authenticated", admin, "aal2", true);
+  await verifyProtectedReads("service_role", null, "aal1", true);
+
+  const verifyPasswordOnlyWritesBlocked = async () => {
+    await become("authenticated", admin, "aal1");
+    for (const statement of [
+      "INSERT INTO public.events(id) VALUES (9)",
+      "INSERT INTO public.glossary(id) VALUES (9)",
+      "INSERT INTO public.token_days(issuance_date) VALUES ('2026-01-03')",
+      "INSERT INTO public.token_observations(token_day_id) SELECT id FROM public.token_days WHERE issuance_date='2026-01-02'",
+      "INSERT INTO public.admin_custom_notifications(title,body) VALUES ('blocked','blocked')",
+      "INSERT INTO storage.objects VALUES ('event-photos','blocked')",
+    ]) await assert.rejects(db.query(statement), { code: "42501" });
+    for (const statement of [
+      "UPDATE public.events SET id=9 WHERE id=1 RETURNING id",
+      "DELETE FROM public.glossary WHERE id=1 RETURNING id",
+      "UPDATE public.token_days SET ssd_status='completed' WHERE issuance_date='2026-01-02' RETURNING id",
+      "DELETE FROM public.token_observations RETURNING id",
+    ]) assert.equal((await db.query(statement)).rows.length, 0, statement);
+    await assert.rejects(db.query("SELECT public.get_active_push_subscriptions_count()"), { code: "P0001" });
+    await db.exec("RESET ROLE");
+  };
+
+  const reruns = [
+    ["token_tables.sql", /Administrator MFA or its recovery guard/],
+    ["token_write_permissions.sql", /Administrator MFA or its recovery guard/],
+    ["token_faqs.sql", /Administrator MFA is already enforced/],
+    ["push_notifications.sql", /Administrator MFA is already enforced/],
+    ["application_client_permissions.sql", /Administrator MFA is already enforced/],
+    ["push_subscription_ownership.sql", /Administrator MFA is already enforced/],
+    ["application_base_policies.sql"],
+    ["application_default_client_permissions.sql"],
+    ["notification_claim_permissions.sql"],
+    ["token_residual_client_grants.sql"],
+    ["event_notifications_phase1.sql"],
+    ["event_timing_fields.sql"],
+    ["admin_mfa_admission.sql"],
+    ["admin_mfa_enforcement.sql"],
+  ];
+  for (const [name, expectedError] of reruns) {
+    if (name === "token_residual_client_grants.sql") {
+      await db.exec("GRANT REFERENCES, TRIGGER ON public.token_days, public.token_observations TO anon, authenticated");
+      assert.equal(await value("SELECT has_any_column_privilege('anon','public.token_days','references') AND has_table_privilege('authenticated','public.token_observations','trigger')"), true);
+    }
+    if (expectedError) {
+      await assert.rejects(apply(releaseSql, name), expectedError);
+      await db.exec("ROLLBACK");
+    } else {
+      await apply(releaseSql, name);
+    }
+    if (name === "token_residual_client_grants.sql") {
+      assert.equal(await value("SELECT has_any_column_privilege('anon','public.token_days','references') OR has_table_privilege('authenticated','public.token_observations','trigger')"), false);
+    }
+    await verifyPasswordOnlyWritesBlocked();
+    await verifyProtectedReads("authenticated", admin, "aal1", false);
+  }
+
+  // Verify effective and column ACL inspection against an inherited grant.
+  await db.exec("CREATE ROLE inherited_client_acl; GRANT inherited_client_acl TO authenticated; GRANT SELECT(endpoint) ON public.push_subscriptions TO inherited_client_acl; GRANT EXECUTE ON FUNCTION public.claim_admin_notification(uuid) TO inherited_client_acl; GRANT TRUNCATE ON public.token_days TO inherited_client_acl; GRANT REFERENCES(issuance_date) ON public.token_days TO inherited_client_acl");
+  assert.equal(await value("SELECT has_any_column_privilege('authenticated','public.push_subscriptions','select')"), true);
+  assert.equal(await value("SELECT has_function_privilege('authenticated','public.claim_admin_notification(uuid)','execute')"), true);
+  await assert.rejects(apply(releaseSql, "token_residual_client_grants.sql"), /requires grant review/);
+  await db.exec("ROLLBACK");
+  await assert.rejects(apply(releaseSql, "admin_mfa_enforcement_rollback.sql"), /Unsafe client privileges/);
+  await db.exec("ROLLBACK; REVOKE inherited_client_acl FROM authenticated");
+  assert.equal(await value("SELECT has_any_column_privilege('authenticated','public.push_subscriptions','select,insert,update,references')"), false);
+  assert.equal(await value("SELECT has_function_privilege('authenticated','public.claim_admin_notification(uuid)','execute')"), false);
+  await verifyPasswordOnlyWritesBlocked();
+
+
+  await become("anon", null, "aal1");
+  assert.equal(await value("SELECT count(*) FROM public.events"), 1);
+  await assert.rejects(db.query("INSERT INTO storage.objects VALUES ('event-photos','fixture')"), {code:"42501"});
+  await become("authenticated", admin, "aal1");
+  await assert.rejects(db.query("INSERT INTO public.events(id) VALUES (2)"), {code:"42501"});
+  await assert.rejects(db.query("INSERT INTO public.token_days(issuance_date) VALUES ('2026-01-01')"), {code:"42501"});
+  await assert.rejects(db.query("SELECT public.get_active_push_subscriptions_count()"), {code:"P0001"});
+  await become("authenticated", other, "aal2");
+  await assert.rejects(db.query("INSERT INTO public.admin_custom_notifications(title,body) VALUES ('fixture','fixture')"), {code:"42501"});
+  await become("authenticated", admin, "aal2");
+  assert.equal(await value("SELECT public.admin_mfa_status()"), "verified");
+  await db.exec("INSERT INTO public.events(id) VALUES (2); INSERT INTO storage.objects VALUES ('event-photos','fixture')");
+  await db.exec("INSERT INTO public.glossary(id) VALUES (2); UPDATE storage.objects SET name='updated' WHERE name='fixture'; DELETE FROM storage.objects WHERE name='updated'");
+  const id = await value("INSERT INTO public.admin_custom_notifications(title,body) VALUES ('fixture','fixture') RETURNING id");
+  await become("service_role", null, "aal1");
+  assert.equal((await db.query("SELECT public.claim_admin_notification($1) AS claimed",[id])).rows[0].claimed,true);
+  await db.exec("INSERT INTO public.token_days(issuance_date) VALUES ('2026-01-01'); UPDATE public.token_days SET ssd_status='active'");
+  await db.exec("RESET ROLE");
+  await apply(staging, "admin_mfa_enforcement_rollback.sql");
+  await apply(staging, "admin_mfa_enforcement_rollback.sql");
+  await become("authenticated", admin, "aal1");
+  assert.equal(await value("SELECT public.get_active_push_subscriptions_count()"), 0);
+  await db.exec("INSERT INTO public.events(id) VALUES (3); INSERT INTO storage.objects VALUES ('event-photos','rollback-admin')");
+  await become("anon", null, "aal1");
+  await assert.rejects(db.query("INSERT INTO storage.objects VALUES ('event-photos','rollback-anon')"), {code:"42501"});
+  await become("authenticated", other, "aal2");
+  await assert.rejects(db.query("INSERT INTO public.events(id) VALUES (4)"), {code:"42501"});
+  await assert.rejects(db.query("INSERT INTO storage.objects VALUES ('event-photos','rollback-other')"), {code:"42501"});
+  await assert.rejects(db.query("INSERT INTO public.glossary(id) VALUES (9)"), {code:"42501"});
+  await assert.rejects(db.query("INSERT INTO public.token_days(issuance_date) VALUES ('2026-01-04')"), {code:"42501"});
+  assert.equal((await db.query("UPDATE storage.objects SET name='tampered' WHERE name='rollback-admin' RETURNING name")).rows.length, 0);
+  assert.equal((await db.query("DELETE FROM public.token_days RETURNING id")).rows.length, 0);
+  assert.equal((await db.query("DELETE FROM public.glossary RETURNING id")).rows.length, 0);
+  await verifyProtectedReads("anon", null, "aal1", false);
+  await verifyProtectedReads("authenticated", other, "aal1", false);
+  await verifyProtectedReads("authenticated", other, "aal2", false);
+  await verifyProtectedReads("authenticated", admin, "aal1", true);
+  await verifyProtectedReads("service_role", null, "aal1", true);
+  await apply(staging, "admin_mfa_enforcement.sql");
+  await verifyProtectedReads("authenticated", admin, "aal1", false);
+  await verifyProtectedReads("authenticated", admin, "aal2", true);
+  await become("authenticated", other, "aal2");
+  console.log("PASS protected FAQ and notification reads under unexpected SELECT and ALL policies, including rollback and re-enforcement");
+  console.log("PASS 14 enforced reruns, effective privilege probes, and UID-only rollback under unexpected policies");
+  await assert.rejects(db.query("SELECT public.get_active_push_subscriptions_count()"), {code:"P0001"});
+  assert.equal(await value("SELECT has_function_privilege('anon','public.claim_admin_notification(uuid)','EXECUTE')"), false);
+  assert.equal(await value("SELECT has_table_privilege('authenticated','public.push_subscriptions','SELECT')"), false);
+  console.log("PASS combined bootstrap and corrections, managed defaults, push upgrade, MFA enforcement and rollback, Storage, and worker continuity");
+} finally {
+  await db.close();
+}

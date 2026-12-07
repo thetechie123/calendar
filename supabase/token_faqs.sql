@@ -3,6 +3,19 @@
 -- Database schema migration for admin-configurable Token FAQs
 -- ============================================================
 
+BEGIN;
+DO $preserve_enforcement$
+BEGIN
+  IF EXISTS (
+    SELECT FROM pg_policies WHERE schemaname = 'public' AND policyname = 'admin_mfa_insert'
+  ) THEN
+    RAISE EXCEPTION 'Administrator MFA is already enforced. Use a targeted migration to preserve the active policies.';
+  END IF;
+END $preserve_enforcement$;
+
+
+-- SET LOCAL tirumala.admin_uid = '<verified Auth user UUID>';
+
 -- 1. Create token_faqs table
 CREATE TABLE IF NOT EXISTS public.token_faqs (
     id TEXT PRIMARY KEY,
@@ -38,58 +51,36 @@ CREATE POLICY "Public read token_faqs"
     TO anon, authenticated 
     USING (is_active = true);
 
--- Authorized Admin read access:
--- Authorized admin can read all FAQ rows, including inactive/hidden ones
+-- Replace the checked-in legacy policy names before applying UID-based rules.
 DROP POLICY IF EXISTS "Admin select token_faqs" ON public.token_faqs;
 DROP POLICY IF EXISTS "Allow admin to select token faqs" ON public.token_faqs;
-CREATE POLICY "Admin select token_faqs" 
-    ON public.token_faqs 
-    FOR SELECT 
-    TO authenticated 
-    USING (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
-
--- Strict Admin Write Access:
--- Uses the same admin authorization model as push_notifications.sql / docs/uml/02-er-diagram.md
--- Only the designated admin account or UID can insert, update, or delete FAQs.
 DROP POLICY IF EXISTS "Admin insert token_faqs" ON public.token_faqs;
 DROP POLICY IF EXISTS "Allow admin to insert token faqs" ON public.token_faqs;
-CREATE POLICY "Admin insert token_faqs" 
-    ON public.token_faqs 
-    FOR INSERT 
-    TO authenticated 
-    WITH CHECK (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
-
 DROP POLICY IF EXISTS "Admin update token_faqs" ON public.token_faqs;
 DROP POLICY IF EXISTS "Allow admin to update token faqs" ON public.token_faqs;
-CREATE POLICY "Admin update token_faqs" 
-    ON public.token_faqs 
-    FOR UPDATE 
-    TO authenticated 
-    USING (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    ) 
-    WITH CHECK (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
-
 DROP POLICY IF EXISTS "Admin delete token_faqs" ON public.token_faqs;
 DROP POLICY IF EXISTS "Allow admin to delete token faqs" ON public.token_faqs;
-CREATE POLICY "Admin delete token_faqs" 
-    ON public.token_faqs 
-    FOR DELETE 
-    TO authenticated 
-    USING (
-        auth.uid() = '7cf7f7f7-7216-4296-8ab3-bb4a78a4b7db'::uuid OR
-        (auth.jwt() ->> 'email') = 'admin@thetirumalaverse.in'
-    );
+
+DO $faq_admin$
+DECLARE
+    admin_uid uuid := nullif(current_setting('tirumala.admin_uid', true), '')::uuid;
+    admin_check text;
+BEGIN
+    IF admin_uid IS NULL OR NOT EXISTS (SELECT FROM auth.users WHERE id = admin_uid) THEN
+        RAISE EXCEPTION 'Set tirumala.admin_uid privately to the verified administrator before applying this SQL';
+    END IF;
+    admin_check := format('(SELECT auth.uid()) = %L::uuid', admin_uid);
+
+    EXECUTE format('CREATE POLICY "Admin select token_faqs" ON public.token_faqs FOR SELECT TO authenticated USING (%s)', admin_check);
+    EXECUTE format('CREATE POLICY "Admin insert token_faqs" ON public.token_faqs FOR INSERT TO authenticated WITH CHECK (%s)', admin_check);
+    EXECUTE format('CREATE POLICY "Admin update token_faqs" ON public.token_faqs FOR UPDATE TO authenticated USING (%s) WITH CHECK (%s)', admin_check, admin_check);
+    EXECUTE format('CREATE POLICY "Admin delete token_faqs" ON public.token_faqs FOR DELETE TO authenticated USING (%s)', admin_check);
+END;
+$faq_admin$;
+
+REVOKE ALL PRIVILEGES ON TABLE public.token_faqs FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON TABLE public.token_faqs TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.token_faqs TO authenticated;
 
 -- 4. Seed with initial 8 records directly from project source (src/data/tokenFaqData.js)
 -- Preserves verified English and Telugu content verbatim
@@ -175,3 +166,5 @@ ON CONFLICT (id) DO UPDATE SET
     sort_order = EXCLUDED.sort_order,
     is_active = EXCLUDED.is_active,
     updated_at = now();
+
+COMMIT;
