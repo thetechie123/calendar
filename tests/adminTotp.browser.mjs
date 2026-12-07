@@ -29,6 +29,31 @@ const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
 const jwt = aal => [b64({ alg: "HS256", typ: "JWT" }), b64({ sub: id, aal, exp: Math.floor(Date.now()/1000)+3600 }), "fixture"].join(".");
 const tokens = aal => ({ access_token: jwt(aal), refresh_token: "synthetic-fixture", expires_in: 3600, token_type: "bearer", user: fakeUser });
 
+async function assertReadable(locator) {
+  const ratio = await locator.evaluate(element => {
+    const context = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    function channels(color) {
+      context.clearRect(0, 0, 1, 1);
+      context.fillStyle = color;
+      context.fillRect(0, 0, 1, 1);
+      return context.getImageData(0, 0, 1, 1).data;
+    }
+    function luminance(color) {
+      const [red, green, blue] = Array.from(color).slice(0, 3).map(value => {
+        const component = value / 255;
+        return component <= 0.04045 ? component / 12.92 : ((component + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+    }
+    let backdrop = element;
+    while (backdrop && channels(getComputedStyle(backdrop).backgroundColor)[3] < 255) backdrop = backdrop.parentElement;
+    const foreground = luminance(channels(getComputedStyle(element).color));
+    const background = luminance(channels(backdrop ? getComputedStyle(backdrop).backgroundColor : "white"));
+    return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+  });
+  assert.ok(ratio >= 4.5, "Authenticator control text meets 4.5:1 contrast");
+}
+
 let browser;
 let challengeCount = 0;
 let expired = false;
@@ -36,6 +61,8 @@ let pendingFactor;
 try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
+  const theme = process.env.MFA_TEST_THEME === "dark" ? "dark" : "light";
+  await context.addInitScript(theme => localStorage.setItem("tirumala_theme_mode_v2", JSON.stringify(theme)), theme);
   await context.route("**/*", async route => {
     const req = route.request();
     const u = new URL(req.url());
@@ -98,6 +125,8 @@ try {
   await page.locator('input[type="password"]').fill("synthetic-password");
   await page.getByRole("button", { name: "Unlock Admin Edit Mode" }).click();
   await page.getByRole("heading", { name: "Administrator authenticator" }).waitFor();
+  assert.equal(await page.locator("body").evaluate(body => body.classList.contains("light-theme")), theme === "light");
+  await assertReadable(page.getByRole("heading", { name: "Administrator authenticator" }));
   if (process.env.EXPECT_ADMIN_MFA_REQUIRED === "true") {
     assert.equal(await page.getByRole("button", { name: "Push Alerts" }).count(), 0);
   } else {
@@ -105,7 +134,10 @@ try {
     await page.locator('button[title="Admin Login"], button[title="Admin Portal"]').first().click();
     await page.getByRole("heading", { name: "Administrator authenticator" }).waitFor();
   }
-  await page.getByRole("button", { name: "Set up an authenticator" }).click();
+  const setup = page.getByRole("button", { name: "Set up an authenticator" });
+  await setup.waitFor();
+  await assertReadable(setup);
+  await setup.click();
   await page.getByAltText("Authenticator enrollment QR code").waitFor();
   await page.getByLabel("Six-digit code").fill("000000");
   await page.getByRole("button", { name: "Verify", exact: true }).click();
@@ -113,7 +145,10 @@ try {
   await page.getByLabel("Six-digit code").fill("123456");
   await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.getByRole("button", { name: "Push Alerts" }).waitFor();
-  await page.getByRole("button", { name: "Manage authenticators" }).click();
+  const manage = page.getByRole("button", { name: "Manage authenticators" });
+  await manage.waitFor();
+  await assertReadable(manage);
+  await manage.click();
   await page.getByLabel("New authenticator name").fill("Spare authenticator");
   await page.getByRole("button", { name: "Add another authenticator" }).click();
   await page.getByAltText("Authenticator enrollment QR code").waitFor();

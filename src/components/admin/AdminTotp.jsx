@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { supabase } from "../../utils/supabaseClient";
 
-export default function AdminTotp({ allowAdditional, canContinue, onVerified, onCancel }) {
+export default function AdminTotp({ allowAdditional, canContinue, onVerified, onCancel, themeMode }) {
   const [factors, setFactors] = useState(null);
   const [factorId, setFactorId] = useState("");
   const [qr, setQr] = useState("");
@@ -9,6 +9,8 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const isLight = themeMode === "light";
+  const fieldColors = isLight ? "bg-stone-50 text-stone-900" : "bg-gray-900 text-white";
 
   useEffect(() => {
     let active = true;
@@ -54,13 +56,13 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
   }
 
   return (
-    <form onSubmit={verify} className="mx-auto max-w-sm space-y-4 py-4 text-white">
+    <form onSubmit={verify} className="mx-auto max-w-sm space-y-4 py-4">
       <h3 className="font-serif text-xl font-bold">Administrator authenticator</h3>
-      {error && <p role="alert" className="text-sm text-red-400">{error}</p>}
+      {error && <p role="alert" className={`text-sm ${isLight ? "text-red-700" : "text-red-400"}`}>{error}</p>}
       {allowAdditional && factors && !qr && (
         <label className="block text-sm">
           New authenticator name
-          <input className="ml-2 rounded bg-gray-900 px-2" maxLength={32}
+          <input className={`ml-2 rounded border border-stone-500 px-2 ${fieldColors}`} maxLength={32}
             value={label} onChange={event => setLabel(event.target.value)} />
         </label>
       )}
@@ -78,7 +80,8 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
       )}
       {!allowAdditional && !qr && factors?.length > 1 && (
         <label className="block text-sm">Authenticator
-          <select disabled={busy} value={factorId} onChange={event => setFactorId(event.target.value)} className="ml-2 bg-gray-900">
+          <select disabled={busy} value={factorId} onChange={event => setFactorId(event.target.value)}
+            className={`ml-2 rounded border border-stone-500 ${fieldColors}`}>
             {factors.map((factor, index) => <option key={factor.id} value={factor.id}>{factor.friendly_name || "Authenticator " + (index + 1)}</option>)}
           </select>
         </label>
@@ -87,11 +90,11 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
         <label className="block text-sm">Six-digit code
           <input value={code} onChange={event => setCode(event.target.value)} required
             inputMode="numeric" autoComplete="one-time-code" maxLength={6} pattern="[0-9]{6}"
-            className="ml-2 w-32 rounded bg-gray-900 p-2" />
+            className={`ml-2 w-32 rounded border border-stone-500 p-2 ${fieldColors}`} />
         </label>
       )}
       <div className="flex gap-4">
-        {factorId && <button disabled={busy || code.length !== 6} type="submit" className="rounded bg-amber-600 p-2">Verify</button>}
+        {factorId && <button disabled={busy || code.length !== 6} type="submit" className="rounded bg-amber-400 p-2 text-stone-950">Verify</button>}
         <button type="button" onClick={onCancel} disabled={busy} className="p-2 underline">
           {canContinue ? "Continue with password" : "Cancel"}
         </button>

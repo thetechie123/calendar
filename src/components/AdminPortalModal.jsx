@@ -322,13 +322,16 @@ const handleLogin = async (e) => {
 
         {/* 1. LOGIN MODE */}
         {adminMfaStatus === 'verified' && !manageAuthenticators && (
-          <button type="button" className="text-sm text-amber-300 underline" onClick={() => setManageAuthenticators(true)}>
+          <button type="button"
+            className={`text-sm underline ${themeMode === 'light' ? 'text-amber-800' : 'text-amber-300'}`}
+            onClick={() => setManageAuthenticators(true)}>
             Manage authenticators
           </button>
         )}
         {(adminMfaStatus === 'challenge' || (adminMfaStatus === 'verified' && manageAuthenticators)) && (
           <AdminTotp
             key={adminMfaStatus}
+            themeMode={themeMode}
             allowAdditional={adminMfaStatus === 'verified'}
             canContinue={adminMfaStatus === 'challenge' && isAdminLoggedIn}
             onVerified={async () => {
@@ -349,8 +352,12 @@ const handleLogin = async (e) => {
             }}
           />
         )}
-        {adminMfaStatus === 'checking' && <p role="status" className="text-white">Checking administrator access…</p>}
-        {adminMfaStatus === 'denied' && <p role="alert" className="text-red-400">This session is not authorized for administrator access.</p>}
+        {adminMfaStatus === 'checking' && <p role="status">Checking administrator access…</p>}
+        {adminMfaStatus === 'denied' && (
+          <p role="alert" className={themeMode === 'light' ? 'text-red-700' : 'text-red-400'}>
+            This session is not authorized for administrator access.
+          </p>
+        )}
         {!isAdminLoggedIn && !['challenge', 'checking'].includes(adminMfaStatus) && (
           <form onSubmit={handleLogin} className="space-y-4 max-w-sm mx-auto py-4">
             <div className="text-center space-y-1">
