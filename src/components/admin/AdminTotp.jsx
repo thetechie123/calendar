@@ -3,6 +3,7 @@ import { supabase } from "../../utils/supabaseClient";
 
 export default function AdminTotp({ allowAdditional, canContinue, onVerified, onCancel, themeMode }) {
   const [factors, setFactors] = useState(null);
+  const [unfinishedFactors, setUnfinishedFactors] = useState([]);
   const [factorId, setFactorId] = useState("");
   const [qr, setQr] = useState("");
   const [label, setLabel] = useState("");
@@ -18,6 +19,9 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
       if (!active) return;
       if (error) { setError("Could not load authenticator factors."); return; }
       setFactors(data.totp);
+      if (allowAdditional) {
+        setUnfinishedFactors(data.all.filter(factor => factor.factor_type === "totp" && factor.status === "unverified"));
+      }
       setFactorId(allowAdditional ? "" : data.totp[0]?.id || "");
     }).catch(() => { if (active) setError("Could not load authenticator factors."); });
     return () => { active = false; };
@@ -59,7 +63,19 @@ export default function AdminTotp({ allowAdditional, canContinue, onVerified, on
     <form onSubmit={verify} className="mx-auto max-w-sm space-y-4 py-4">
       <h3 className="font-serif text-xl font-bold">Administrator authenticator</h3>
       {error && <p role="alert" className={`text-sm ${isLight ? "text-red-700" : "text-red-400"}`}>{error}</p>}
-      {allowAdditional && factors && !qr && (
+      {allowAdditional && unfinishedFactors.length > 0 && !factorId && (
+        <ul className="space-y-2">
+          {unfinishedFactors.map(factor => (
+            <li key={factor.id}>
+              <button type="button" className="rounded p-2 underline" disabled={busy}
+                onClick={() => setFactorId(factor.id)}>
+                Enter code for {factor.friendly_name || "unfinished authenticator"}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {allowAdditional && factors && !factorId && (
         <label className="block text-sm">
           New authenticator name
           <input className={`ml-2 rounded border border-stone-500 px-2 ${fieldColors}`} maxLength={32}

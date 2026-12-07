@@ -92,7 +92,8 @@ try {
       }
       case "/auth/v1/factors": {
         pendingFactor = { id: "fixture-factor-" + (fakeUser.factors.length + 1),
-          friendly_name: req.postDataJSON().friendly_name, factor_type: "totp", status: "verified" };
+          friendly_name: req.postDataJSON().friendly_name, factor_type: "totp", status: "unverified" };
+        fakeUser.factors.push(pendingFactor);
         json = { id: pendingFactor.id, type: "totp", totp: { qr_code: '<svg xmlns="http://www.w3.org/2000/svg"></svg>' } };
         break;
       }
@@ -105,7 +106,7 @@ try {
       case "/auth/v1/factors/fixture-factor-2/verify":
         if (req.postDataJSON().code === "123456") {
           if (pendingFactor && u.pathname.includes(pendingFactor.id)) {
-            fakeUser.factors.push(pendingFactor);
+            pendingFactor.status = "verified";
             pendingFactor = null;
           }
           json = tokens("aal2");
@@ -152,6 +153,18 @@ try {
   await page.getByLabel("New authenticator name").fill("Spare authenticator");
   await page.getByRole("button", { name: "Add another authenticator" }).click();
   await page.getByAltText("Authenticator enrollment QR code").waitFor();
+  const recheck = page.waitForResponse(response => response.url().endsWith("/rpc/admin_mfa_status"));
+  await page.evaluate(() => {
+    const storageKey = Object.keys(localStorage).find(key => /^sb-.*-auth-token$/.test(key));
+    const channel = new BroadcastChannel(storageKey);
+    channel.postMessage({ event: "SIGNED_IN", session: JSON.parse(localStorage.getItem(storageKey)) });
+    channel.close();
+  });
+  await recheck;
+  await page.getByAltText("Authenticator enrollment QR code").waitFor();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await manage.click();
+  await page.getByRole("button", { name: "Enter code for Spare authenticator" }).click();
   await page.getByLabel("Six-digit code").fill("123456");
   await page.getByRole("button", { name: "Verify", exact: true }).click();
   await page.getByRole("button", { name: "Manage authenticators" }).waitFor();
@@ -165,7 +178,7 @@ try {
   await adminButton.click();
   await page.getByText("This session is not authorized for administrator access.").waitFor();
   assert.equal(await page.getByRole("button", { name: "Push Alerts" }).count(), 0);
-  console.log("PASS admission fallback, primary and spare enrollment, invalid challenge and expired-token denial.");
+  console.log("PASS primary enrollment, same-session recheck, pending spare resumption and expired-token denial.");
 } finally {
   await browser?.close();
   await new Promise(resolveClose => server.close(resolveClose));

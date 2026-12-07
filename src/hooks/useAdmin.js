@@ -7,26 +7,33 @@ export default function useAdmin() {
   const [status, setStatus] = useState("signed_out");
   const generation = useRef(0);
   const pending = useRef(null);
+  const checkedToken = useRef(null);
 
   function checkAccess(client, session) {
     if (!session) {
       ++generation.current;
       pending.current = null;
+      checkedToken.current = null;
       setStatus("signed_out");
       return Promise.resolve(false);
     }
     if (pending.current?.token === session.access_token) return pending.current.result;
     const version = ++generation.current;
-    setStatus("checking");
+    // Supabase can emit SIGNED_IN again when a tab becomes visible.
+    if (checkedToken.current !== session.access_token) setStatus("checking");
     const result = (async () => {
       try {
         const { data, error } = await client.rpc("admin_mfa_status");
         const result = !error && ["verified", "challenge"].includes(data) ? data : "denied";
         if (version !== generation.current) return false;
+        checkedToken.current = session.access_token;
         setStatus(result);
         return result === "verified";
       } catch {
-        if (version === generation.current) setStatus("denied");
+        if (version === generation.current) {
+          checkedToken.current = null;
+          setStatus("denied");
+        }
         return false;
       } finally {
         if (version === generation.current) pending.current = null;
@@ -51,6 +58,7 @@ export default function useAdmin() {
       active = false;
       ++generation.current;
       pending.current = null;
+      checkedToken.current = null;
       listener?.unsubscribe();
     };
   }, []);
