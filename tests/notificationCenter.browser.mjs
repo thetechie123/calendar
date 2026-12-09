@@ -50,14 +50,14 @@ const screens = process.env.NOTIFICATION_SCREENSHOTS;
 let browser;
 
 async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
-  theme = 'dark', permission = 'denied', legacy = false, unsupported = false } = {}) {
+  theme = 'dark', permission = 'denied', legacy = false, unsupported = false, dismissPermissionOnce = false } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
     timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
   });
   context.setDefaultTimeout(8000);
   const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false, reminders: new Map() };
-  await context.addInitScript(({ theme, permission, legacy, unsupported, fakeEndpoint, legacyEndpoint }) => {
+  await context.addInitScript(({ theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint }) => {
     localStorage.setItem('tirumala_theme_mode_v2', JSON.stringify(theme));
     window.notificationCalls = [];
     let currentPermission = permission;
@@ -65,6 +65,10 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
       static get permission() { return currentPermission; }
       static async requestPermission() {
         window.notificationCalls.push(['permission', navigator.userActivation.isActive]);
+        if (dismissPermissionOnce && !sessionStorage.getItem('fixture-dismissed-permission')) {
+          sessionStorage.setItem('fixture-dismissed-permission', 'true');
+          return currentPermission;
+        }
         currentPermission = 'granted';
         return currentPermission;
       }
@@ -103,7 +107,7 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
         getRegistration: async () => worker, register: async () => worker, ready: Promise.resolve(worker),
       },
     });
-  }, { theme, permission, legacy, unsupported, fakeEndpoint, legacyEndpoint });
+  }, { theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint });
 
   await context.route('**/*', async route => {
     const request = route.request();
@@ -188,7 +192,6 @@ try {
     for (const theme of ['dark', 'light']) {
       const { context } = await contextFor({ width, theme, permission: 'granted' });
       const page = await visit(context);
-      await page.getByRole('button', { name: 'Not now', exact: true }).click();
       for (const lang of ['en', 'te']) {
         if (lang === 'te') await page.getByRole('button', { name: 'Switch to Telugu' }).click();
         const button = bell(page);
@@ -261,13 +264,27 @@ try {
     'The entire controls footer must fit inside the short dialog');
   await short.context.close();
 
-  const { context, push } = await contextFor({ permission: 'default' });
+  const { context, push } = await contextFor({ permission: 'default', dismissPermissionOnce: true });
   const page = await visit(context);
-  const invitation = page.getByRole('region', { name: 'Tirumala alert invitation' });
-  await invitation.waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Get Tirumala alerts' }).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+  assert.deepEqual(await calls(page), []);
+  await bell(page).click();
+  const enableNotifications = controls(page).getByRole('button', { name: 'Enable Notifications' });
+  await enableNotifications.waitFor();
+  assert.deepEqual(await calls(page), []);
+  await enableNotifications.click();
+  await controls(page).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
+  assert.deepEqual(await calls(page), [['permission', true]]);
+  assert(!push.calls.includes('register_owned_push_subscription'));
+
+  await page.reload();
+  await bell(page).click();
+  await enableNotifications.waitFor();
   assert.equal((await calls(page)).length, 0);
-  await invitation.getByRole('button', { name: 'Enable Notifications' }).click();
-  await page.getByText('Notifications turned on.', { exact: true }).waitFor();
+  await enableNotifications.click();
+  await controls(page).getByText('Notifications On', { exact: true }).waitFor();
+  await panel(page).getByRole('button', { name: 'Close notifications' }).click();
   assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)),
     [['permission', true], ['subscribe', true]]);
   const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));

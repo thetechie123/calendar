@@ -9,7 +9,7 @@ import { RemindersContext, useEventReminderScheduler, usePersonalReminders } fro
 import { eventNotificationPath, findDailyAlertEvent, isCalendarDate } from "./utils/eventNotifications";
 import useNotificationHistory from './hooks/useNotificationHistory';
 import useNotificationSettings from './hooks/useNotificationSettings';
-import NotificationCenter, { NotificationOptIn } from './components/layout/NotificationCenter';
+import NotificationCenter from './components/layout/NotificationCenter';
 import { recordNotification } from './utils/notificationHistory.js';
 import { getNotificationEventTitle } from './utils/notificationCopy.js';
 import { isAnnouncementId } from './utils/announcementLinks.js';
@@ -708,7 +708,6 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-grow container py-4">
-        <NotificationOptIn settings={notificationSettings} />
         <Suspense
           fallback={
             <div className="min-h-[300px] flex items-center justify-center">

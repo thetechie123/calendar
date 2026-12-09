@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS } from '../config/storageKeys.js';
 import { supabase } from '../utils/supabaseClient';
-import { toast } from '../utils/toast.js';
 import { canConfigureNotifications, getWebPushStatus, subscribeToWebPush, unsubscribeFromWebPush } from '../utils/webPush.js';
 
 function readFlag(key) {
@@ -14,7 +13,6 @@ function saveFlag(key, value) {
 
 export default function useNotificationSettings(open) {
   const [status, setStatus] = useState({ subscription: 'checking', permission: 'checking' });
-  const [dismissed, setDismissed] = useState(() => readFlag(STORAGE_KEYS.PUSH_PROMPT_DISMISSED));
   const [dailyEnabled, setDailyEnabled] = useState(() => readFlag(STORAGE_KEYS.NOTIFICATIONS));
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -37,10 +35,8 @@ export default function useNotificationSettings(open) {
   useEffect(() => {
     void refreshStatus();
     const onStorage = event => {
-      if (event.key === null || event.key === STORAGE_KEYS.NOTIFICATIONS ||
-        event.key === STORAGE_KEYS.PUSH_PROMPT_DISMISSED) {
+      if (event.key === null || event.key === STORAGE_KEYS.NOTIFICATIONS) {
         setDailyEnabled(readFlag(STORAGE_KEYS.NOTIFICATIONS));
-        setDismissed(readFlag(STORAGE_KEYS.PUSH_PROMPT_DISMISSED));
         void refreshStatus();
       }
     };
@@ -69,12 +65,7 @@ export default function useNotificationSettings(open) {
     if (open) void refreshStatus();
   }, [open, refreshStatus]);
 
-  const dismissPrompt = () => {
-    saveFlag(STORAGE_KEYS.PUSH_PROMPT_DISMISSED, true);
-    setDismissed(true);
-  };
-
-  async function changePush(enabled, fromPrompt = false) {
+  async function changePush(enabled) {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -91,9 +82,6 @@ export default function useNotificationSettings(open) {
       });
       saveFlag(STORAGE_KEYS.NOTIFICATIONS, enabled);
       setDailyEnabled(enabled);
-      dismissPrompt();
-      const message = enabled ? 'Notifications turned on.' : 'Notifications turned off.';
-      if (fromPrompt) toast.success(message, 2500);
     } catch {
       const current = await refreshStatus();
       const permission = window.Notification?.permission;
@@ -101,9 +89,9 @@ export default function useNotificationSettings(open) {
         const action = enabled ? 'enable' : 'disable';
         const message = permission === 'denied' && enabled
           ? 'Notifications are blocked. Allow them in your browser settings.'
-          : `Could not ${action} notifications. Please try again.`;
+          : permission === 'default' && enabled ? 'Notifications are still off. You can try again.'
+            : `Could not ${action} notifications. Please try again.`;
         setFeedback({ message, error: true });
-        if (fromPrompt) toast.error(message);
       }
     } finally {
       pending.current = false;
@@ -111,9 +99,5 @@ export default function useNotificationSettings(open) {
     }
   }
 
-  return {
-    ...status, dailyEnabled, busy, feedback, changePush, dismissPrompt,
-    showPrompt: !dismissed && ['disabled', 'legacy', 'inactive', 'needs-update'].includes(status.subscription) &&
-      status.canEnable && status.permission !== 'denied',
-  };
+  return { ...status, dailyEnabled, busy, feedback, changePush };
 }

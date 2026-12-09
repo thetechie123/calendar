@@ -96,24 +96,6 @@ function NotificationControls({ settings }) {
   );
 }
 
-export function NotificationOptIn({ settings }) {
-  if (!settings.showPrompt) return null;
-  return (
-    <section className="notification-opt-in" lang="en" aria-label="Tirumala alert invitation">
-      <Bell aria-hidden="true" size={19} className="shrink-0" />
-      <div className="min-w-0 flex-1">
-        <h2 className="font-bold">Get Tirumala alerts</h2>
-        <p>Receive Srivari Temple alerts and administrator announcements on this device.</p>
-      </div>
-      <div className={actions}>
-        <button className="notification-primary" type="button" disabled={settings.busy}
-          onClick={() => settings.changePush(true, true)}>Enable Notifications</button>
-        <button type="button" disabled={settings.busy} onClick={settings.dismissPrompt}>Not now</button>
-      </div>
-    </section>
-  );
-}
-
 export default function NotificationCenter({
   history, settings, personalReminders, onEvent, onDismiss, desktopBellRef, announcementId,
 }) {
