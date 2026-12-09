@@ -63,7 +63,7 @@ export async function getWebPushStatus(client) {
 
 export async function subscribeToWebPush(client) {
   if (!canConfigureNotifications()) throw new Error('Notifications are unavailable on this browser.');
-  // The Enable button calls this before any other asynchronous work.
+  // Request permission before asynchronous setup so an explicit click keeps its activation.
   let permission = Notification.permission;
   if (permission === 'default') permission = await Notification.requestPermission();
   if (permission !== 'granted') throw new Error('Allow notifications in your browser settings to enable Web Push.');

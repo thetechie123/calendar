@@ -90,7 +90,8 @@ function NotificationControls({ settings }) {
       {blocked && feedback?.message !== blockedMessage && <p>{blockedMessage}</p>}
       {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
       {subscription === 'unknown' && canEnable && !feedback && !blocked && <p>Could not check notifications. Try enabling them again.</p>}
-      {busy && <p role="status">Updating notifications…</p>}
+      {busy && <p role="status">{permission === 'default'
+        ? 'Check your browser’s address bar for the permission request.' : 'Updating notifications…'}</p>}
       {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
     </section>
   );

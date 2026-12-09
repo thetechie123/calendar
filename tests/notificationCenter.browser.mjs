@@ -268,30 +268,25 @@ try {
   const page = await visit(context);
   assert.equal(await page.getByRole('heading', { name: 'Get Tirumala alerts' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Enable Notifications' }).count(), 0);
-  assert.deepEqual(await calls(page), []);
   await bell(page).click();
   const enableNotifications = controls(page).getByRole('button', { name: 'Enable Notifications' });
   await enableNotifications.waitFor();
-  assert.deepEqual(await calls(page), []);
-  await enableNotifications.click();
   await controls(page).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
-  assert.deepEqual(await calls(page), [['permission', true]]);
+  assert.deepEqual(await calls(page), [['permission', false]]);
   assert(!push.calls.includes('register_owned_push_subscription'));
 
   await page.reload();
   await bell(page).click();
-  await enableNotifications.waitFor();
-  assert.equal((await calls(page)).length, 0);
-  await enableNotifications.click();
   await controls(page).getByText('Notifications On', { exact: true }).waitFor();
   await panel(page).getByRole('button', { name: 'Close notifications' }).click();
-  assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)),
-    [['permission', true], ['subscribe', true]]);
+  const setupCalls = (await calls(page)).filter(([type]) => ['permission', 'subscribe', 'unsubscribe'].includes(type));
+  assert.deepEqual(setupCalls.map(([type]) => type), ['permission', 'subscribe']);
+  assert.equal(setupCalls[0][1], false);
   const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));
   const mutationsBeforeTranslation = subscriptionMutations();
   await page.getByRole('button', { name: 'Switch to Telugu' }).click();
   assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe', 'unsubscribe'].includes(type)),
-    [['permission', true], ['subscribe', true]]);
+    setupCalls);
   assert.deepEqual(subscriptionMutations(), mutationsBeforeTranslation);
 
   // A second tab observes per-notification read markers written by the first tab.
@@ -396,7 +391,7 @@ try {
   await legacy.context.close();
   console.log('PASS legacy renewal requires explicit action and registers a new ownership-bound subscription');
 
-  const failed = await contextFor({ permission: 'default' });
+  const failed = await contextFor({ permission: 'default', dismissPermissionOnce: true });
   failed.push.failRegistration = true;
   const failedPage = await visit(failed.context);
   await bell(failedPage).click();
@@ -407,11 +402,12 @@ try {
   failed.push.failRegistration = false;
   await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
   await controls(failedPage).getByText('Notifications On', { exact: true }).waitFor();
-  assert.equal((await calls(failedPage)).filter(([kind]) => kind === 'permission').length, 1);
+  assert.deepEqual((await calls(failedPage)).filter(([kind]) => kind === 'permission'),
+    [['permission', false], ['permission', true]]);
   await failed.context.close();
 
   for (const unsupported of [false, true]) {
-    const fixture = await contextFor({ unsupported });
+    const fixture = await contextFor({ unsupported, permission: unsupported ? 'default' : 'denied' });
     const link = '/calendar?announcement=' + announcements[0].id;
     const direct = await visit(fixture.context, link);
     await panel(direct).getByText(announcements[0].body, { exact: true }).waitFor();
@@ -419,6 +415,7 @@ try {
     await controls(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
       'Notifications are blocked. Allow them in your browser settings.').waitFor();
     assert.equal(await controls(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+    assert.equal((await calls(direct)).filter(([kind]) => kind === 'permission').length, 0);
     await fixture.context.close();
   }
   const offline = await contextFor();

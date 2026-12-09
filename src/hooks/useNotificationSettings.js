@@ -18,6 +18,7 @@ export default function useNotificationSettings(open) {
   const [feedback, setFeedback] = useState(null);
   const requestVersion = useRef(0);
   const pending = useRef(false);
+  const entryPromptRequested = useRef(false);
 
   const refreshStatus = useCallback(async () => {
     const version = ++requestVersion.current;
@@ -65,7 +66,7 @@ export default function useNotificationSettings(open) {
     if (open) void refreshStatus();
   }, [open, refreshStatus]);
 
-  async function changePush(enabled) {
+  const changePush = useCallback(async enabled => {
     if (pending.current) return;
     pending.current = true;
     setBusy(true);
@@ -97,7 +98,20 @@ export default function useNotificationSettings(open) {
       pending.current = false;
       setBusy(false);
     }
-  }
+  }, [refreshStatus]);
+
+  useEffect(() => {
+    const requestOnEntry = () => {
+      if (entryPromptRequested.current || pending.current || document.visibilityState !== 'visible'
+        || window.top !== window || !window.isSecureContext || !canConfigureNotifications()
+        || Notification.permission !== 'default') return;
+      entryPromptRequested.current = true;
+      void changePush(true);
+    };
+    requestOnEntry();
+    document.addEventListener('visibilitychange', requestOnEntry);
+    return () => document.removeEventListener('visibilitychange', requestOnEntry);
+  }, [changePush]);
 
   return { ...status, dailyEnabled, busy, feedback, changePush };
 }
