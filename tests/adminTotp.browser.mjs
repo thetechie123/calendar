@@ -66,7 +66,8 @@ let pendingFactor;
 let holdStatus;
 let holdRefresh;
 const verifiedFactors = [];
-const publishedAnnouncements = [];
+const announcementRequests = [];
+const announcements = new Map();
 try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
@@ -97,10 +98,27 @@ try {
         json = tokens("aal1");
         break;
       case "/auth/v1/user": json = fakeUser; break;
-      case "/rest/v1/rpc/publish_public_notification":
-        publishedAnnouncements.push(req.postDataJSON());
-        json = "00000000-0000-4000-8000-000000000011";
+      case "/rest/v1/rpc/list_notification_announcements":
+        json = [...announcements.values()];
         break;
+      case "/rest/v1/rpc/save_notification_announcement": {
+        const payload = req.postDataJSON();
+        announcementRequests.push(payload);
+        const current = announcements.get(payload.p_id);
+        if (!current?.publication_mode) {
+          const published = payload.p_action !== "draft";
+          announcements.set(payload.p_id, {
+            id: payload.p_id, revision: payload.p_revision + 1, title: payload.p_title, body: payload.p_body,
+            event_id: payload.p_event_id, publication_mode: published ? payload.p_action : null,
+            published_at: published ? "2026-12-09T00:00:00Z" : null,
+            push_status: payload.p_action === "notify" ? "pending" : null,
+            retry_version: 0, success_count: 0, failure_count: 0, deactivated_count: 0,
+            retryable_count: 0, unknown_count: 0, skipped_count: 0,
+          });
+        }
+        json = payload.p_id;
+        break;
+      }
       case "/rest/v1/rpc/admin_mfa_status": {
         if (expired) {
           status = 401;
@@ -226,11 +244,11 @@ try {
   assert.deepEqual(fakeUser.factors.map(factor => factor.friendly_name), ["Primary authenticator", "Spare authenticator"]);
 
   await alerts.click();
-  const publisher = page.locator("form").filter({ has: page.getByRole("heading", { name: "Publish a public announcement" }) });
+  const publisher = page.locator("section").filter({ has: page.getByRole("heading", { name: "Publish a public announcement" }) });
   const title = publisher.getByLabel("English title");
   const body = publisher.getByLabel("English message");
   const reviewed = publisher.getByRole("checkbox", { name: "I reviewed the title and message in English." });
-  const publish = publisher.getByRole("button", { name: "Publish to History" });
+  const publish = publisher.getByRole("button", { name: "Publish & notify", exact: true });
   await title.fill("Pilgrim information");
   await body.fill("English and తెలుగు");
   await publisher.getByText("Use English letters, numbers, and standard punctuation in both fields.").waitFor();
@@ -238,17 +256,33 @@ try {
   assert.equal(await reviewed.isEnabled(), false);
   await body.fill("Visit the pilgrim desk today.");
   assert.equal(await publish.isEnabled(), false);
+  await publisher.getByRole("button", { name: "Save draft", exact: true }).click();
+  await publisher.getByText("Draft saved.", { exact: true }).waitFor();
+  const draftRequest = announcementRequests[0];
+  assert.equal(draftRequest.p_action, "draft");
+  assert.equal(draftRequest.p_english_reviewed, false);
   await reviewed.check();
   await body.fill("Visit the pilgrim desk tomorrow.");
   assert.equal(await reviewed.isChecked(), false);
   assert.equal(await publish.isEnabled(), false);
   await reviewed.check();
   await publish.click();
-  await publisher.getByText("Announcement published.", { exact: true }).waitFor();
-  assert.deepEqual(publishedAnnouncements, [{
+  assert.equal(announcementRequests.length, 1);
+  await publisher.getByRole("button", { name: "Confirm publish & notify", exact: true }).click();
+  await publisher.getByText("Announcement published. Web Push queued.", { exact: true }).waitFor();
+  assert.deepEqual(announcementRequests[1], {
+    p_id: draftRequest.p_id, p_revision: 1, p_action: "notify",
     p_title: "Pilgrim information", p_body: "Visit the pilgrim desk tomorrow.",
     p_event_id: null, p_event_date: null, p_english_reviewed: true,
-  }]);
+  });
+  await publisher.getByRole("button", { name: "New announcement" }).click();
+  await title.fill("Pilgrim hours");
+  await body.fill("See today's hours.");
+  await reviewed.check();
+  await publisher.getByRole("button", { name: "Publish to History only" }).click();
+  await publisher.getByText("Announcement published. History only.", { exact: true }).waitFor();
+  assert.equal(announcementRequests[2].p_action, "history");
+  assert.notEqual(announcementRequests[2].p_id, draftRequest.p_id);
 
   // A stale successful access response must not reopen a downgraded session.
   await inbox.click();

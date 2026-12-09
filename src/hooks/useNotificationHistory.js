@@ -6,7 +6,7 @@ import {
   persistHistoryState, readHistoryStorage, readPushHistory,
 } from '../utils/notificationHistory.js';
 
-export default function useNotificationHistory(open) {
+export default function useNotificationHistory(open, announcementId) {
   const [stored, setStored] = useState(() => readHistoryStorage(window));
   const [memoryEntries, setMemoryEntries] = useState(new Map());
   const [memoryStates, setMemoryStates] = useState(new Map());
@@ -69,15 +69,20 @@ export default function useNotificationHistory(open) {
     if (open) refresh();
   }, [open, refresh]);
 
-  const history = useMemo(() => {
+  const { history, linkedAnnouncement } = useMemo(() => {
     const states = new Map([...stored.states, ...memoryStates]);
     for (const [id, state] of stored.states) {
       if (state === 'hidden') states.set(id, state);
     }
-    return combineNotificationHistory([
+    const entries = [
       ...stored.entries.values(), ...memoryEntries.values(), ...pushEntries, ...feed.notices,
-    ], states);
-  }, [stored, memoryEntries, memoryStates, pushEntries, feed.notices]);
+    ];
+    const linked = announcementId && entries.findLast(entry => entry.id === 'announcement:' + announcementId);
+    return {
+      history: combineNotificationHistory(entries, states),
+      linkedAnnouncement: linked ? { ...linked, unread: !states.has(linked.id) } : null,
+    };
+  }, [stored, memoryEntries, memoryStates, pushEntries, feed.notices, announcementId]);
 
   function updateState(ids, state) {
     persistHistoryState(window, ids, state);
@@ -92,6 +97,7 @@ export default function useNotificationHistory(open) {
 
   return {
     history,
+    linkedAnnouncement,
     unreadCount: history.filter(entry => entry.unread).length,
     loading: feed.loading,
     error: feed.error,

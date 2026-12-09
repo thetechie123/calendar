@@ -12,6 +12,7 @@ import useNotificationSettings from './hooks/useNotificationSettings';
 import NotificationCenter, { NotificationOptIn } from './components/layout/NotificationCenter';
 import { recordNotification } from './utils/notificationHistory.js';
 import { getNotificationEventTitle } from './utils/notificationCopy.js';
+import { isAnnouncementId } from './utils/announcementLinks.js';
 import { toast } from './utils/toast.js';
 import { STORAGE_KEYS } from "./config/storageKeys";
 import { APP_CONFIG } from "./config/appConfig";
@@ -188,7 +189,7 @@ export default function App() {
       const slug = getFestivalSlugFromPath(window.location.pathname);
       setActiveTabState(currentTab);
       setFestivalSlug(slug);
-      setCurrentPath(window.location.pathname);
+      setCurrentPath(window.location.pathname + window.location.search);
 
       // Deep linking support when navigating browser history
       try {
@@ -298,10 +299,29 @@ export default function App() {
   }, [feedbackList]);
 
   const [notificationOpen, setNotificationOpen] = useState(false);
+  const [announcementTarget, setAnnouncementTarget] = useState(null);
   const desktopBellRef = useRef(null);
   const triggerRef = useRef(null);
-  const notificationHistory = useNotificationHistory(notificationOpen);
+  const notificationHistory = useNotificationHistory(notificationOpen, announcementTarget);
   const notificationSettings = useNotificationSettings(notificationOpen);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('announcement');
+    const eventId = params.get('event');
+    if (!isAnnouncementId(id)) {
+      setAnnouncementTarget(null);
+      return;
+    }
+    if (eventId && !eventsCloudReady) return;
+    if (eventId && eventsList.some(event => String(event.id) === eventId)) {
+      setAnnouncementTarget(null);
+      setNotificationOpen(false);
+      return;
+    }
+    setAnnouncementTarget(id);
+    setNotificationOpen(true);
+  }, [currentPath, eventsCloudReady, eventsList]);
 
   // TTD YouTube Live Stream State (Default to Official SVBC/TTD Live Link)
   const DEFAULT_TTD_LIVE_URL = 'https://www.youtube.com/live/Z6nHz5CU10I?si=s15-FIsreA6ltSQl';
@@ -516,6 +536,14 @@ export default function App() {
 
   const dismissNotifications = () => {
     setNotificationOpen(false);
+    if (announcementTarget) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('announcement');
+      url.searchParams.delete('event');
+      url.searchParams.delete('eventDay');
+      window.history.replaceState(window.history.state, '', url);
+      setAnnouncementTarget(null);
+    }
     const trigger = triggerRef.current?.getBoundingClientRect().width ? triggerRef.current :
       [...document.querySelectorAll('[data-notification-bell]')].find(button => button.getBoundingClientRect().width);
     trigger?.focus();
@@ -672,6 +700,7 @@ export default function App() {
       {notificationOpen && (
         <NotificationCenter history={notificationHistory} settings={notificationSettings}
           reminders={upcomingReminders} desktopBellRef={desktopBellRef}
+          announcementId={announcementTarget}
           onDismiss={dismissNotifications} onEvent={openNotificationEvent}
           onCancelReminder={cancelEventReminder}
         />
@@ -796,6 +825,7 @@ export default function App() {
                   const searchParams = new URLSearchParams(window.location.search);
                   searchParams.delete('event');
                   searchParams.delete('eventDay');
+                  searchParams.delete('announcement');
                   const remaining = searchParams.toString();
                   const newUrl = window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash;
                   window.history.replaceState(window.history.state, '', newUrl);

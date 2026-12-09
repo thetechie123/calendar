@@ -329,6 +329,100 @@ try {
   await become("service_role", null, "aal1");
   await assert.rejects(db.query(publish), {code:"42501"});
   console.log("PASS published-only visibility, isolated outbox, verified administrator grants, and English review");
+
+  await db.exec("RESET ROLE");
+  await apply(staging, "notification_announcement_dispatch.sql");
+  assert.equal(await value(`SELECT to_regprocedure('${signature}')`), null);
+  const draftId = "10000000-0000-4000-8000-000000000001";
+  const historyId = "10000000-0000-4000-8000-000000000002";
+  const recipients = [1, 2, 3, 4].map(i => "20000000-0000-4000-8000-00000000000" + i);
+  const lease = "30000000-0000-4000-8000-000000000001";
+  const recovery = "30000000-0000-4000-8000-000000000002";
+  const retryLease = "30000000-0000-4000-8000-000000000003";
+  const save = (id, revision, action, reviewed = true) => db.query(
+    "SELECT public.save_notification_announcement($1,$2,'Pilgrim fixture','Visit the desk.',NULL,NULL,$3,$4)",
+    [id, revision, action, reviewed]);
+  const advance = async (id, token, sub = null, outcome = null) => (await db.query(
+    "SELECT public.advance_announcement_dispatch($1,$2,$3,$4,true) AS recipient", [id, token, sub, outcome])).rows[0].recipient;
+  const begin = async (id, token) => (await db.query(
+    "SELECT public.begin_announcement_dispatch($1,$2) AS payload", [id, token])).rows[0].payload;
+  const retryAnnouncement = async (id, version) => (await db.query(
+    "SELECT public.retry_notification_announcement($1,$2) AS queued", [id, version])).rows[0].queued;
+  await db.exec("UPDATE public.push_subscriptions SET is_active = false");
+  for (const sub of recipients.slice(0, 3)) {
+    await db.query("INSERT INTO public.push_subscriptions(id,endpoint,p256dh,auth) VALUES ($1,$2,'fixture','fixture')",
+      [sub, "https://fcm.googleapis.com/fcm/send/" + sub]);
+  }
+  for (const [role, uid, aal] of [["anon", null, "aal1"], ["authenticated", other, "aal2"], ["authenticated", admin, "aal1"]]) {
+    await become(role, uid, aal);
+    await assert.rejects(save(draftId, 0, "notify"), {code:"42501"});
+    await assert.rejects(db.query("SELECT * FROM public.list_notification_announcements()"), {code:"42501"});
+    await assert.rejects(retryAnnouncement(draftId, 0), {code:"42501"});
+  }
+  await become("authenticated", admin, "aal2");
+  await assert.rejects(db.query("INSERT INTO public.admin_custom_notifications(title,body) VALUES ('bad','bad')"), {code:"42501"});
+  await assert.rejects(db.query("SELECT lease_token FROM public.admin_custom_notifications"), {code:"42501"});
+  await assert.rejects(begin(draftId, lease), {code:"42501"});
+  await assert.rejects(advance(draftId, lease), {code:"42501"});
+  await save(draftId, 0, "draft", false);
+  await save(draftId, 0, "draft", false);
+  assert.equal(await value(`SELECT revision FROM public.list_notification_announcements('${draftId}')`), 1);
+  await assert.rejects(save(draftId, 1, "notify", false), {code:"22023"});
+
+  // Force the outbox INSERT to fail after the feed update inside the same RPC.
+  await db.exec(`
+    RESET ROLE;
+    CREATE FUNCTION pg_temp.reject_fixture_job() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'fixture queue unavailable' USING ERRCODE='23514'; END;
+    $$;
+    CREATE TRIGGER reject_fixture_job BEFORE INSERT ON public.admin_custom_notifications
+      FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_fixture_job();
+  `);
+  await become("authenticated", admin, "aal2");
+  await assert.rejects(save(draftId, 1, "notify"), {code:"23514"});
+  assert.equal(await value(`SELECT published_at FROM public.list_notification_announcements('${draftId}')`), null);
+  await db.exec("RESET ROLE; DROP TRIGGER reject_fixture_job ON public.admin_custom_notifications");
+
+  await become("authenticated", admin, "aal2");
+  await save(draftId, 1, "notify");
+  await save(draftId, 1, "notify");
+  await save(historyId, 0, "history");
+  await save(historyId, 0, "notify");
+  assert.equal(await value(`SELECT count(id) FROM public.admin_custom_notifications WHERE announcement_id IN ('${draftId}','${historyId}')`), 1);
+  const jobId = await value(`SELECT id FROM public.admin_custom_notifications WHERE announcement_id = '${draftId}'`);
+  await become("anon", null, "aal1");
+  assert.equal(await value(`SELECT count(id) FROM public.public_notifications WHERE id IN ('${draftId}','${historyId}')`), 2);
+  await assert.rejects(db.query("SELECT revision FROM public.public_notifications"), {code:"42501"});
+  await assert.rejects(db.query("SELECT announcement_id FROM public.admin_custom_notifications"), {code:"42501"});
+  await become("service_role", null, "aal1");
+  assert.equal(await value(`SELECT public.claim_admin_notification('${jobId}')`), false);
+  assert.equal((await begin(jobId, lease)).id, draftId);
+  assert.equal(await begin(jobId, recovery), null);
+  assert.equal((await advance(jobId, lease)).id, recipients[0]);
+  assert.equal((await advance(jobId, lease, recipients[0], "retryable")).id, recipients[1]);
+  assert.equal((await advance(jobId, lease, recipients[1], "accepted")).id, recipients[2]);
+  await db.exec("RESET ROLE");
+  await db.query("UPDATE public.admin_custom_notifications SET lease_until=now()-interval '1 second' WHERE id=$1", [jobId]);
+  await db.query("INSERT INTO public.push_subscriptions(id,endpoint,p256dh,auth) VALUES ($1,$2,'fixture','fixture')",
+    [recipients[3], "https://fcm.googleapis.com/fcm/send/" + recipients[3]]);
+  await become("service_role", null, "aal1");
+  assert.equal((await begin(jobId, recovery)).id, draftId);
+  assert.equal(await advance(jobId, lease, recipients[2], "accepted"), null);
+  assert.equal(await advance(jobId, recovery), null);
+  await become("authenticated", admin, "aal2");
+  assert.equal(await retryAnnouncement(draftId, 0), true);
+  assert.equal(await retryAnnouncement(draftId, 0), false);
+  await become("service_role", null, "aal1");
+  assert.equal((await begin(jobId, retryLease)).id, draftId);
+  assert.equal((await advance(jobId, retryLease)).id, recipients[0]);
+  assert.equal(await advance(jobId, retryLease, recipients[0], "accepted"), null);
+  await become("authenticated", admin, "aal2");
+  assert.deepEqual((await db.query(`SELECT push_status, recipient_count, success_count, retryable_count, unknown_count
+    FROM public.list_notification_announcements('${draftId}')`)).rows, [{
+    push_status: "failed", recipient_count: 3, success_count: 2, retryable_count: 0, unknown_count: 1,
+  }]);
+  assert.equal(await retryAnnouncement(draftId, 1), false);
+  console.log("PASS announcement atomic publication, authorization, deduplicated retry, recipient snapshot, and crash recovery");
 } finally {
   await db.close();
 }

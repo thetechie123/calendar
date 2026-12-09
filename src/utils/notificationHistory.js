@@ -1,7 +1,7 @@
 export const HISTORY_ENTRY_PREFIX = 'tirumala_notification_entry:';
 export const HISTORY_STATE_PREFIX = 'tirumala_notification_state:';
 export const HISTORY_CHANGED = 'tirumala-notification-history-changed';
-// Matched by public/sw.js. This cache contains only public event details.
+// Matched by public/sw.js. This cache contains only public event and announcement copy.
 const PUSH_HISTORY_CACHE = 'tirumala-push-history-v1';
 
 export function readHistoryStorage(browser) {
@@ -60,7 +60,7 @@ export async function readPushHistory(browser) {
     const cache = await browser.caches.open(PUSH_HISTORY_CACHE);
     const results = await Promise.allSettled((await cache.keys()).map(async key => {
       const entry = await (await cache.match(key))?.json();
-      if (entry?.kind === 'event' && typeof entry.id === 'string' &&
+      if ((entry?.kind === 'event' || entry?.kind === 'announcement') && typeof entry.id === 'string' &&
         typeof entry.title === 'string' && Number.isFinite(entry.timestamp)) return entry;
     }));
     return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);

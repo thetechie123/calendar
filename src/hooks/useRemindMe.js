@@ -40,17 +40,6 @@ function observeReminders(refresh) {
   };
 }
 
-async function requestNotificationPermission() {
-  if (typeof Notification === 'undefined') return false;
-  if (Notification.permission === 'granted') return true;
-  if (Notification.permission === 'denied') return false;
-  try {
-    return await Notification.requestPermission() === 'granted';
-  } catch {
-    return false;
-  }
-}
-
 function fireNotification({ title, body, eventId, eventDate }) {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
@@ -185,7 +174,6 @@ export default function useRemindMe(event) {
     }
 
     if (getReminderStart(event) == null) return;
-    const permissionGranted = await requestNotificationPermission();
     const now = Date.now();
     const start = getReminderStart(event, now);
     const remindAt = start == null ? null : getReminderTime(start, now);
@@ -199,7 +187,7 @@ export default function useRemindMe(event) {
       startsAt: start
     };
     if (!saveReminders({ ...current, [eventId]: reminder })) toast.error('Could not save the reminder.');
-    else if (!permissionGranted) toast.info('Reminder saved. It will appear in History while this site is open.');
+    else toast.info('Reminder saved. Keep this site open to receive it.');
   }
 
   return { isReminded, toggleReminder, canRemind: getReminderStart(event) != null };

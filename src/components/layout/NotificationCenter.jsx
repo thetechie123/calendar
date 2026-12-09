@@ -8,15 +8,6 @@ const labels = {
   announcement: 'Announcement', daily: 'In-app daily alert',
   event: 'Tirumala event alert', reminder: 'In-app reminder',
 };
-const permissionLabels = {
-  checking: 'Checking…', default: 'Not yet requested', granted: 'Allowed',
-  denied: 'Blocked', unavailable: 'Unavailable',
-};
-const subscriptionLabels = {
-  checking: 'Checking…', disabled: 'Disabled', enabled: 'Enabled',
-  legacy: 'Legacy subscription', inactive: 'Inactive', unknown: 'Could not check',
-  unsupported: 'Unavailable',
-};
 const tabs = ['history', 'reminders'];
 const actions = 'notification-actions';
 
@@ -34,7 +25,7 @@ function EventLink({ entry, onOpen, label = entry.title }) {
   );
 }
 
-function HistoryItem({ entry, markRead, onEvent }) {
+function HistoryItem({ entry, markRead, onEvent, highlighted }) {
   const Icon = entry.kind === 'announcement' ? Megaphone : entry.kind === 'reminder' ? Clock : CalendarDays;
   return (
     <li className="notification-item" data-unread={entry.unread}>
@@ -45,7 +36,7 @@ function HistoryItem({ entry, markRead, onEvent }) {
           <time dateTime={new Date(entry.timestamp).toISOString()}>{formatNotificationTime(entry.timestamp)}</time>
         </div>
         {entry.kind === 'announcement' ? (
-          <details onToggle={event => {
+          <details open={highlighted || undefined} onToggle={event => {
             if (event.currentTarget.open && entry.unread) markRead(entry.id);
           }}>
             <summary><span>{entry.title}</span><ChevronDown aria-hidden="true" size={16} /></summary>
@@ -74,29 +65,29 @@ function HistoryItem({ entry, markRead, onEvent }) {
 }
 
 function PushSettings({ settings }) {
-  const { permission, subscription, canEnable, busy, feedback, changePush, refreshStatus } = settings;
-  const subscribed = ['enabled', 'legacy', 'inactive'].includes(subscription);
+  const { permission, subscription, canEnable, hasSubscription, busy, feedback, changePush } = settings;
+  const checking = subscription === 'checking';
+  const enabled = subscription === 'enabled' && permission === 'granted';
+  const blocked = permission === 'denied';
+  const canDisable = enabled || (blocked && hasSubscription);
   return (
     <section className="notification-settings" aria-label="Notification settings">
-      <h3 className="font-bold">Web Push</h3>
-      <p>Receive Tirumala main-temple alerts on this device, even when this site is closed.</p>
-      <dl>
-        <div><dt>Browser permission</dt><dd>{permissionLabels[permission]}</dd></div>
-        <div><dt>Subscription</dt><dd>{subscriptionLabels[subscription]}</dd></div>
-      </dl>
-      {subscription === 'legacy' && <p>Renew to replace your older subscription with one managed by this device.</p>}
-      {permission === 'denied' && <p>Allow notifications in your browser settings to enable Web Push.</p>}
-      {subscription === 'unsupported' && <p>Web Push is unavailable on this browser.</p>}
+      <h3 className="font-bold" aria-live="polite">
+        {checking ? 'Checking notifications…' : enabled ? 'Notifications On' : 'Notifications Off'}
+      </h3>
+      <p>Get Srivari Temple alerts and administrator announcements even when this site is closed.</p>
+      {blocked && <p>Notifications are blocked. Allow them in your browser settings.</p>}
+      {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
+      {subscription === 'unknown' && canEnable && !feedback && <p>Could not check notifications. Try enabling them again.</p>}
       <div className={actions}>
-        {canEnable && permission !== 'denied' && !['enabled', 'checking', 'unknown'].includes(subscription) && (
+        {canEnable && !checking && !blocked && !enabled && (
           <button type="button" className="notification-primary" disabled={busy} onClick={() => changePush(true)}>
-            {subscription === 'legacy' ? 'Renew subscription' : 'Enable Web Push'}
+            Enable Notifications
           </button>
         )}
-        {subscribed && <button type="button" disabled={busy} onClick={() => changePush(false)}>Disable Web Push</button>}
-        {subscription === 'unknown' && <button type="button" disabled={busy} onClick={refreshStatus}>Check again</button>}
+        {canDisable && <button type="button" disabled={busy} onClick={() => changePush(false)}>Disable Notifications</button>}
       </div>
-      {busy && <p role="status">Updating Web Push…</p>}
+      {busy && <p role="status">Updating notifications…</p>}
       {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
     </section>
   );
@@ -109,11 +100,11 @@ export function NotificationOptIn({ settings }) {
       <Bell aria-hidden="true" size={19} className="shrink-0" />
       <div className="min-w-0 flex-1">
         <h2 className="font-bold">Get Tirumala alerts</h2>
-        <p>Enable Web Push for main-temple updates on this device.</p>
+        <p>Receive Srivari Temple alerts and administrator announcements on this device.</p>
       </div>
       <div className={actions}>
         <button className="notification-primary" type="button" disabled={settings.busy}
-          onClick={() => settings.changePush(true, true)}>Enable Web Push</button>
+          onClick={() => settings.changePush(true, true)}>Enable Notifications</button>
         <button type="button" disabled={settings.busy} onClick={settings.dismissPrompt}>Not now</button>
       </div>
     </section>
@@ -121,7 +112,7 @@ export function NotificationOptIn({ settings }) {
 }
 
 export default function NotificationCenter({
-  history, settings, reminders, onCancelReminder, onEvent, onDismiss, desktopBellRef,
+  history, settings, reminders, onCancelReminder, onEvent, onDismiss, desktopBellRef, announcementId,
 }) {
   const dialogRef = useRef(null);
   const tabsRef = useRef({});
@@ -130,6 +121,10 @@ export default function NotificationCenter({
   const [showSettings, setShowSettings] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [reminderFeedback, setReminderFeedback] = useState(null);
+  const [clearedLink, setClearedLink] = useState(null);
+  const activeLink = announcementId !== clearedLink ? announcementId : null;
+  const linked = activeLink ? history.linkedAnnouncement : null;
+  const entries = linked ? [linked, ...history.history.filter(entry => entry.id !== linked.id)] : history.history;
 
   const dismiss = () => {
     dialogRef.current.close();
@@ -199,6 +194,9 @@ export default function NotificationCenter({
           role={showSettings ? undefined : 'tabpanel'}
           aria-labelledby={showSettings ? undefined : 'notification-tab-' + tab}
         >
+          {!showSettings && tab === 'reminders' && (
+            <p className="notification-status">Personal reminders run while this site is open.</p>
+          )}
           {!showSettings && tab === 'reminders' && reminderFeedback && (
             <p className="notification-status" role={reminderFeedback.error ? 'alert' : 'status'}>
               {reminderFeedback.message}
@@ -222,6 +220,7 @@ export default function NotificationCenter({
                     <button type="button" onClick={() => { setConfirmClear(false); panelRef.current.focus(); }}>Keep history</button>
                     <button type="button" className="notification-primary" onClick={() => {
                       history.clearHistory();
+                      setClearedLink(announcementId);
                       setConfirmClear(false);
                       panelRef.current.focus();
                     }}>Clear history now</button>
@@ -230,9 +229,12 @@ export default function NotificationCenter({
               )}
               {history.loading && <p className="notification-status" role="status">Loading announcements…</p>}
               {history.error && <p className="notification-status" role="alert">Could not load announcements. Try refreshing history.</p>}
-              {history.history.length > 0 ? (
+              {activeLink && !linked && !history.loading && !history.error && (
+                <p className="notification-status" role="status">This announcement is no longer available.</p>
+              )}
+              {entries.length > 0 ? (
                 <ul className="notification-list">
-                  {history.history.map(entry => <HistoryItem key={entry.id} entry={entry}
+                  {entries.map(entry => <HistoryItem key={entry.id} entry={entry} highlighted={entry.id === linked?.id}
                     markRead={history.markRead} onEvent={onEvent} />)}
                 </ul>
               ) : !history.loading && (

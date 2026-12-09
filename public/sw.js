@@ -98,17 +98,23 @@ self.addEventListener('fetch', (event) => {
 
 const pendingHistoryWrites = new Set();
 
-async function recordEventPush(payload) {
-  const event = payload.event;
-  if (payload.type !== 'event_reminder' || typeof event?.id !== 'string' ||
-    !event.id || typeof event.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(event.date)) return;
-  const id = 'event:' + event.date + ':' + event.id;
+async function recordPushHistory(payload) {
+  let entry;
+  if (payload.type === 'event_reminder' && typeof payload.event?.id === 'string'
+    && payload.event.id && /^\d{4}-\d{2}-\d{2}$/.test(payload.event.date)) {
+    const { id, date } = payload.event;
+    entry = { id: 'event:' + date + ':' + id, kind: 'event', eventId: id, eventDate: date };
+  } else if (payload.type === 'admin_announcement' &&
+    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(payload.announcement?.id)) {
+    const { id, eventId, eventDate } = payload.announcement;
+    entry = { id: 'announcement:' + id, kind: 'announcement', eventId, eventDate };
+  } else {
+    return;
+  }
+  const { id } = entry;
   if (pendingHistoryWrites.has(id)) return;
   pendingHistoryWrites.add(id);
-  const entry = {
-    id, kind: 'event', eventId: event.id, eventDate: event.date,
-    title: payload.title, body: payload.body, timestamp: Date.now(),
-  };
+  Object.assign(entry, { title: payload.title, body: payload.body, timestamp: Date.now() });
   try {
     const cache = await caches.open(PUSH_HISTORY_CACHE);
     const key = new URL('/.notification-history/' + encodeURIComponent(id), self.location.origin).href;
@@ -149,11 +155,11 @@ self.addEventListener('push', (event) => {
         type: payload.type || 'admin_custom'
       },
       tag: payload.tag || 'tirumala-custom-notification',
-      renotify: true
+      renotify: payload.type !== 'admin_announcement'
     };
 
     event.waitUntil(self.registration.showNotification(title, options).then(() =>
-      recordEventPush({ ...payload, title, body: options.body }).catch(() => {
+      recordPushHistory({ ...payload, title, body: options.body }).catch(() => {
         // Native display succeeded even if this browser could not save the history.
       })
     ));

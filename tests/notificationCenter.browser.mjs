@@ -49,14 +49,14 @@ const legacyEndpoint = fakeEndpoint + '_legacy';
 const screens = process.env.NOTIFICATION_SCREENSHOTS;
 let browser;
 
-async function contextFor({ width = 390, theme = 'dark', permission = 'denied', legacy = false } = {}) {
+async function contextFor({ width = 390, theme = 'dark', permission = 'denied', legacy = false, unsupported = false } = {}) {
   const context = await browser.newContext({
     viewport: { width, height: width < 768 ? 844 : 920 },
     timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
   });
   context.setDefaultTimeout(8000);
-  const push = { active: false, revision: 1, calls: [], failFeed: false };
-  await context.addInitScript(({ theme, permission, legacy, fakeEndpoint, legacyEndpoint }) => {
+  const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false };
+  await context.addInitScript(({ theme, permission, legacy, unsupported, fakeEndpoint, legacyEndpoint }) => {
     localStorage.setItem('tirumala_theme_mode_v2', JSON.stringify(theme));
     window.notificationCalls = [];
     let currentPermission = permission;
@@ -70,6 +70,7 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
       constructor(title, options) { window.notificationCalls.push(['native', title, options.body]); }
     } });
     Object.defineProperty(window, 'PushManager', { configurable: true, value: class {} });
+    if (unsupported) delete window.PushManager;
     if (legacy && !sessionStorage.getItem('fixture-initialized')) localStorage.setItem('fixture-endpoint', legacyEndpoint);
     sessionStorage.setItem('fixture-initialized', 'true');
     const makeSubscription = endpoint => ({
@@ -101,7 +102,7 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
         getRegistration: async () => worker, register: async () => worker, ready: Promise.resolve(worker),
       },
     });
-  }, { theme, permission, legacy, fakeEndpoint, legacyEndpoint });
+  }, { theme, permission, legacy, unsupported, fakeEndpoint, legacyEndpoint });
 
   await context.route('**/*', async route => {
     const request = route.request();
@@ -131,6 +132,7 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
         assert.deepEqual(input.p_subscribed_temples, ['tirumala-main']);
         assert.equal(input.p_endpoint, fakeEndpoint);
         assert.match(input.p_owner_token, /^[a-f0-9]{64}$/);
+        if (push.failRegistration) return route.fulfill({ status: 400, headers, json: { message: 'fixture failure' } });
         push.active = true;
         json = { active: true, revision: push.revision, temples: ['tirumala-main'] };
       } else if (rpc === 'change_owned_push_subscription') {
@@ -149,10 +151,10 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
 
 async function visit(context, path = '/calendar') {
   const page = await context.newPage();
-  await page.clock.install({ time: new Date(now - 1) });
+  await page.clock.install({ time: new Date(now - 60_000) });
   await page.clock.pauseAt(new Date(now));
   await page.goto(base + path);
-  await bell(page).waitFor();
+  await page.locator('[data-notification-bell]').filter({ visible: true }).waitFor();
   return page;
 }
 
@@ -215,8 +217,8 @@ try {
   const invitation = page.getByRole('region', { name: 'Tirumala alert invitation' });
   await invitation.waitFor();
   assert.equal((await calls(page)).length, 0);
-  await invitation.getByRole('button', { name: 'Enable Web Push' }).click();
-  await page.getByText('Web Push enabled.', { exact: true }).waitFor();
+  await invitation.getByRole('button', { name: 'Enable Notifications' }).click();
+  await page.getByText('Notifications turned on.', { exact: true }).waitFor();
   assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)),
     [['permission', true], ['subscribe', true]]);
   const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));
@@ -237,9 +239,10 @@ try {
   await dialog.getByRole('button', { name: 'Mark all as read' }).click();
   await second.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
   await gear(page).click();
-  await dialog.getByText('Enabled', { exact: true }).waitFor();
-  await dialog.getByRole('button', { name: 'Disable Web Push' }).click();
-  await dialog.getByText('Web Push disabled.', { exact: true }).waitFor();
+  await dialog.getByText('Notifications On', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('Browser permission', { exact: true }).count(), 0);
+  await dialog.getByRole('button', { name: 'Disable Notifications' }).click();
+  await dialog.getByText('Notifications Off', { exact: true }).waitFor();
   assert.equal(push.active, false);
   await gear(page).click();
   await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
@@ -259,6 +262,7 @@ try {
   await dialog.getByRole('button', { name: 'Clear history now' }).click();
   await dialog.getByText('No notifications in your history.').waitFor();
   await dialog.getByRole('tab', { name: 'My reminders' }).click();
+  await dialog.getByText('Personal reminders run while this site is open.').waitFor();
   await dialog.getByRole('link', { name: 'January procession' }).waitFor();
   assert.equal(push.active, false);
 
@@ -290,10 +294,10 @@ try {
   const legacyPage = await visit(legacy.context);
   await bell(legacyPage).click();
   await gear(legacyPage).click();
-  await panel(legacyPage).getByText('Legacy subscription', { exact: true }).waitFor();
+  await panel(legacyPage).getByText('Notifications Off', { exact: true }).waitFor();
   assert.equal((await calls(legacyPage)).length, 0);
-  await panel(legacyPage).getByRole('button', { name: 'Renew subscription' }).click();
-  await panel(legacyPage).getByText('Web Push enabled.', { exact: true }).waitFor();
+  await panel(legacyPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await panel(legacyPage).getByText('Notifications On', { exact: true }).waitFor();
   assert.deepEqual((await calls(legacyPage)).filter(([kind]) => ['unsubscribe', 'subscribe'].includes(kind)),
     [['unsubscribe', legacyEndpoint], ['subscribe', true]]);
   await gear(legacyPage).click();
@@ -304,6 +308,55 @@ try {
   assert.equal(legacy.push.calls.includes('change_owned_push_subscription'), false);
   await legacy.context.close();
   console.log('PASS legacy renewal requires explicit action and registers a new ownership-bound subscription');
+
+  const failed = await contextFor({ permission: 'default' });
+  failed.push.failRegistration = true;
+  const failedPage = await visit(failed.context);
+  await bell(failedPage).click();
+  await gear(failedPage).click();
+  await panel(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await panel(failedPage).getByRole('alert').filter({ hasText: 'Could not enable notifications.' }).waitFor();
+  await panel(failedPage).getByText('Notifications Off', { exact: true }).waitFor();
+  assert.equal(failed.push.active, false);
+  failed.push.failRegistration = false;
+  await panel(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await panel(failedPage).getByText('Notifications On', { exact: true }).waitFor();
+  assert.equal((await calls(failedPage)).filter(([kind]) => kind === 'permission').length, 1);
+  await failed.context.close();
+
+  for (const unsupported of [false, true]) {
+    const fixture = await contextFor({ unsupported });
+    const link = '/calendar?announcement=' + announcements[0].id;
+    const direct = await visit(fixture.context, link);
+    await panel(direct).getByText(announcements[0].body, { exact: true }).waitFor();
+    await gear(direct).click();
+    await panel(direct).getByText('Notifications Off', { exact: true }).waitFor();
+    await panel(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
+      'Notifications are blocked. Allow them in your browser settings.').waitFor();
+    assert.equal(await panel(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+    await fixture.context.close();
+  }
+  const offline = await contextFor();
+  const cachedId = '00000000-0000-4000-8000-000000000099';
+  const prepared = await visit(offline.context);
+  await prepared.evaluate(async id => {
+    const key = '/.notification-history/' + encodeURIComponent('announcement:' + id);
+    const cache = await caches.open('tirumala-push-history-v1');
+    await cache.put(key, Response.json({
+      id: 'announcement:' + id, kind: 'announcement', title: 'Previously received announcement',
+      body: 'The preview stored by Web Push.', timestamp: Date.now(),
+    }));
+  }, cachedId);
+  await prepared.close();
+  offline.push.failFeed = true;
+  const recovered = await visit(offline.context, '/calendar?event=removed-event&announcement=' + cachedId);
+  await panel(recovered).getByText('The preview stored by Web Push.', { exact: true }).waitFor();
+  offline.push.failFeed = false;
+  const linked = await visit(offline.context, '/calendar?event=fixture-future&eventDay=2027-01-05&announcement=' + announcements[1].id);
+  await linked.getByRole('button', { name: 'Close event details' }).waitFor();
+  assert.equal(await panel(linked).count(), 0);
+  await offline.context.close();
+  console.log('PASS simple notification states, registration retry and announcement links without push');
 } finally {
   await browser?.close();
   await new Promise(done => server.close(done));

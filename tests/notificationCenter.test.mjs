@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { buildEventNotificationPayload } from '../processEventNotifications.mjs';
+import { announcementPushPath } from '../src/utils/announcementLinks.js';
 import { eventNotificationPath, findDailyAlertEvent, formatNotificationTime } from '../src/utils/eventNotifications.js';
 import { canUseEnglishAnnouncementCopy, getNotificationEventTitle } from '../src/utils/notificationCopy.js';
 import { fetchPublicNotifications } from '../src/utils/publicNotifications.js';
@@ -99,6 +100,14 @@ test('event links carry safe parameters, preserve the occurrence, and use IST', 
   assert.equal(findDailyAlertEvent([{ ...event, templeId: 'tiruchanur' }, event], Date.parse('2026-12-09T04:00Z')), event);
 });
 
+test('announcement links prefer their related event and carry a safe History fallback', () => {
+  const id = '00000000-0000-4000-8000-000000000011';
+  assert.equal(announcementPushPath({ id }), '/calendar?announcement=' + id);
+  assert.equal(announcementPushPath({ id, event_id: 'a&b', event_date: '2026-12-09' }),
+    '/calendar?event=a%26b&eventDay=2026-12-09&announcement=' + id);
+  assert.equal(announcementPushPath({ id: '//example.test' }), '/calendar');
+});
+
 test('notification copy uses the English event title and a generic fallback for missing or non-Latin titles', () => {
   assert.equal(getNotificationEventTitle({ title: 'Garuda Sēva', titleTe: 'గరుడ సేవ' }), 'Garuda Sēva');
   assert.equal(getNotificationEventTitle({ title: 'గరుడ సేవ', titleTe: 'గరుడ సేవ' }), 'Calendar event');
@@ -172,13 +181,69 @@ test('admin worker rejects unsupported copy before looking up recipients and pre
   await promisify(execFile)(process.execPath, args, { timeout: 10_000 });
 });
 
+test('announcement worker sends through the push service and reports refusal and uncertain outcomes separately', async () => {
+  const fixture = `
+    import assert from 'node:assert/strict';
+    import { createECDH } from 'node:crypto';
+    import { createRequire } from 'node:module';
+    const keys = createECDH('prime256v1');
+    keys.setPrivateKey(Buffer.alloc(32, 1));
+    process.env.VAPID_PRIVATE_KEY = keys.getPrivateKey().toString('base64url');
+    process.env.VITE_VAPID_PUBLIC_KEY = keys.getPublicKey().toString('base64url');
+    process.env.VAPID_SUBJECT = 'mailto:fixture@example.invalid';
+    process.env.VITE_SUPABASE_URL = 'https://outbox-fixture.invalid';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-service-key';
+    const announcementId = '00000000-0000-4000-8000-000000000011';
+    const subs = ['accepted', 'limited', 'lost']
+      .map(id => ({ id, endpoint: 'https://fcm.googleapis.com/fcm/send/' + id,
+        p256dh: process.env.VITE_VAPID_PUBLIC_KEY, auth: Buffer.alloc(16).toString('base64url') }));
+    const sends = [];
+    const outcomes = [];
+    const webPush = createRequire(process.cwd() + '/package.json')('web-push');
+    webPush.sendNotification = async (subscription, body) => {
+      const id = subscription.endpoint.split('/').at(-1);
+      sends.push(id);
+      assert.equal(JSON.parse(body).type, 'admin_announcement');
+      assert.equal(JSON.parse(body).url, 'https://thetirumalaverse.in/calendar?announcement=' + announcementId);
+      if (id === 'limited') throw Object.assign(new Error('Provider limit'), { statusCode: 429 });
+      if (id === 'lost') throw new Error('Mock timeout');
+    };
+    let lease;
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://outbox-fixture.invalid');
+      const payload = init.body ? JSON.parse(init.body) : null;
+      if (url.pathname.endsWith('/admin_custom_notifications')) return Response.json([{ id: 'job', announcement_id: announcementId }]);
+      if (url.pathname.endsWith('/begin_announcement_dispatch')) {
+        lease = payload.p_token;
+        return Response.json({ id: announcementId, title: 'Tirumala update', body: 'Visit the information desk.' });
+      }
+      if (url.pathname.endsWith('/advance_announcement_dispatch')) {
+        assert.equal(payload.p_token, lease);
+        if (payload.p_subscription_id) outcomes.push([payload.p_subscription_id, payload.p_outcome]);
+        return Response.json(subs.shift() ?? null);
+      }
+      if (url.pathname.endsWith('/push_subscriptions') && init.method === 'PATCH') return new Response(null, { status: 204 });
+      assert.fail('Unexpected request: ' + url.pathname);
+    };
+    process.on('exit', () => {
+      assert.deepEqual(sends, ['accepted', 'limited', 'lost']);
+      assert.deepEqual(outcomes, [['accepted', 'accepted'], ['limited', 'retryable'], ['lost', 'unknown']]);
+    });
+  `;
+  await promisify(execFile)(process.execPath, [
+    '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
+    fileURLToPath(new URL('../processAdminNotifications.mjs', import.meta.url)),
+  ], { timeout: 10_000 });
+});
+
 const eventPush = {
   type: 'event_reminder', title: 'Tirumala Event Reminder | తిరుమల', body: 'The event begins soon.',
   event: { id: 'fixture', date: '2026-12-09' },
   url: 'https://example.test/calendar?event=fixture&eventDay=2026-12-09',
 };
 
-async function mockServiceWorker({ display, beforeSave } = {}) {
+async function mockServiceWorker({ display, beforeSave, closedSite = false } = {}) {
   const source = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   const handlers = new Map();
   const records = new Map();
@@ -186,9 +251,15 @@ async function mockServiceWorker({ display, beforeSave } = {}) {
   const messages = [];
   const deleted = [];
   const writes = [];
+  const opened = [];
   const historyCache = 'tirumala-push-history-v1';
+  const clients = {
+    matchAll: async () => closedSite ? [] : [{ postMessage: message => messages.push(message) }],
+    claim: async () => {},
+    openWindow: async url => opened.push(url),
+  };
   vm.runInNewContext(source, {
-    URL, Response,
+    URL, Response, clients,
     caches: {
       keys: async () => [historyCache, 'old-cache'],
       delete: async key => deleted.push(key),
@@ -211,16 +282,33 @@ async function mockServiceWorker({ display, beforeSave } = {}) {
         await display?.();
         shown.push(args);
       } },
-      clients: { matchAll: async () => [{ postMessage: message => messages.push(message) }], claim: async () => {} },
+      clients,
     },
   });
   const dispatch = async (event, data) => {
     let pending;
-    handlers.get(event)({ data: { json: () => data }, waitUntil: work => { pending = work; } });
+    handlers.get(event)({
+      data: { json: () => data },
+      notification: { data, close() {} },
+      waitUntil: work => { pending = work; },
+    });
     await pending;
   };
-  return { dispatch, deleted, shown, records, messages, writes };
+  return { dispatch, deleted, shown, records, messages, writes, opened };
 }
+
+test('a push announcement displays with the site closed and opens the intended destination', async () => {
+  const { dispatch, shown, records, opened, messages } = await mockServiceWorker({ closedSite: true });
+  const id = '00000000-0000-4000-8000-000000000011';
+  const payload = { type: 'admin_announcement', announcement: { id }, title: 'Temple update',
+    body: 'Visit the information desk.', tag: 'announcement-' + id, url: 'https://thetirumalaverse.in/calendar?announcement=' + id };
+  await dispatch('push', payload);
+  await dispatch('notificationclick', shown[0][1].data);
+  assert.deepEqual(opened, [payload.url]);
+  assert.equal(shown[0][1].renotify, false);
+  assert.equal(messages.length, 0);
+  assert.equal((await [...records.values()][0].json()).id, 'announcement:' + id);
+});
 
 test('service worker records only new structured event pushes and preserves native delivery and cache', async () => {
   const { dispatch, deleted, shown, records, messages } = await mockServiceWorker();

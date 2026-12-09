@@ -105,7 +105,7 @@ async function open({ now, rows, eventId, stored = {}, failNative = false }) {
     return route.abort();
   });
   const page = await context.newPage();
-  await page.clock.install({ time: new Date(now - 1) });
+  await page.clock.install({ time: new Date(now - 60_000) });
   await page.clock.pauseAt(new Date(now));
   await page.goto(base + '/calendar' + (eventId ? '?event=' + eventId : ''));
   if (eventId) await page.getByRole('button', { name: 'Close event details' }).waitFor();

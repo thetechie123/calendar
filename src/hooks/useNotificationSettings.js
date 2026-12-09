@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS } from '../config/storageKeys.js';
 import { supabase } from '../utils/supabaseClient';
 import { toast } from '../utils/toast.js';
-import { getWebPushStatus, subscribeToWebPush, unsubscribeFromWebPush } from '../utils/webPush.js';
+import { canConfigureNotifications, getWebPushStatus, subscribeToWebPush, unsubscribeFromWebPush } from '../utils/webPush.js';
 
 function readFlag(key) {
   try { return localStorage.getItem(key) === 'true'; } catch { return false; }
@@ -27,9 +27,11 @@ export default function useNotificationSettings(open) {
     try {
       next = await getWebPushStatus(supabase);
     } catch {
-      next = { subscription: 'unknown', permission: window.Notification?.permission || 'unavailable' };
+      next = { subscription: 'unknown', permission: window.Notification?.permission || 'unavailable',
+        canEnable: canConfigureNotifications() };
     }
     if (version === requestVersion.current) setStatus(next);
+    return next;
   }, []);
 
   useEffect(() => {
@@ -80,29 +82,38 @@ export default function useNotificationSettings(open) {
     try {
       if (enabled) await subscribeToWebPush(supabase);
       else await unsubscribeFromWebPush(supabase);
+      requestVersion.current++;
+      setStatus({
+        subscription: enabled ? 'enabled' : 'disabled',
+        permission: window.Notification?.permission || 'unavailable',
+        canEnable: canConfigureNotifications(),
+        hasSubscription: enabled,
+      });
       saveFlag(STORAGE_KEYS.NOTIFICATIONS, enabled);
       setDailyEnabled(enabled);
       dismissPrompt();
-      const message = enabled ? 'Web Push enabled.' : 'Web Push disabled.';
-      setFeedback({ message });
+      const message = enabled ? 'Notifications turned on.' : 'Notifications turned off.';
       if (fromPrompt) toast.success(message, 2500);
-    } catch (error) {
+    } catch {
+      const current = await refreshStatus();
       const permission = window.Notification?.permission;
-      const message = enabled && permission !== 'granted'
-        ? 'Enable browser notification permission to use Web Push.'
-        : 'Could not update Web Push. Check your connection and try again.';
-      setFeedback({ message, error: true });
-      if (fromPrompt) toast.error(message);
+      if (!(enabled && current.subscription === 'enabled' && permission === 'granted')) {
+        const action = enabled ? 'enable' : 'disable';
+        const message = permission === 'denied' && enabled
+          ? 'Notifications are blocked. Allow them in your browser settings.'
+          : `Could not ${action} notifications. Please try again.`;
+        setFeedback({ message, error: true });
+        if (fromPrompt) toast.error(message);
+      }
     } finally {
-      await refreshStatus();
       pending.current = false;
       setBusy(false);
     }
   }
 
   return {
-    ...status, dailyEnabled, busy, feedback, changePush, dismissPrompt, refreshStatus,
-    showPrompt: !dismissed && status.subscription === 'disabled' &&
+    ...status, dailyEnabled, busy, feedback, changePush, dismissPrompt,
+    showPrompt: !dismissed && ['disabled', 'legacy', 'inactive', 'needs-update'].includes(status.subscription) &&
       status.canEnable && status.permission !== 'denied',
   };
 }
