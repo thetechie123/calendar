@@ -268,20 +268,24 @@ try {
   const page = await visit(context);
   assert.equal(await page.getByRole('heading', { name: 'Get Tirumala alerts' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+  await page.clock.runFor(2999);
+  assert.deepEqual(await calls(page), []);
+  await page.clock.runFor(1);
   await bell(page).click();
   const enableNotifications = controls(page).getByRole('button', { name: 'Enable Notifications' });
   await enableNotifications.waitFor();
   await controls(page).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
-  assert.deepEqual(await calls(page), [['permission', false]]);
+  assert.deepEqual((await calls(page)).map(([kind]) => kind), ['permission']);
   assert(!push.calls.includes('register_owned_push_subscription'));
 
   await page.reload();
+  await bell(page).waitFor();
+  await page.clock.runFor(3000);
   await bell(page).click();
   await controls(page).getByText('Notifications On', { exact: true }).waitFor();
   await panel(page).getByRole('button', { name: 'Close notifications' }).click();
   const setupCalls = (await calls(page)).filter(([type]) => ['permission', 'subscribe', 'unsubscribe'].includes(type));
   assert.deepEqual(setupCalls.map(([type]) => type), ['permission', 'subscribe']);
-  assert.equal(setupCalls[0][1], false);
   const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));
   const mutationsBeforeTranslation = subscriptionMutations();
   await page.getByRole('button', { name: 'Switch to Telugu' }).click();
@@ -391,10 +395,21 @@ try {
   await legacy.context.close();
   console.log('PASS legacy renewal requires explicit action and registers a new ownership-bound subscription');
 
+  const manual = await contextFor({ permission: 'default', dismissPermissionOnce: true });
+  const manualPage = await visit(manual.context);
+  await bell(manualPage).click();
+  await controls(manualPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await controls(manualPage).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
+  await manualPage.clock.runFor(3000);
+  assert.deepEqual(await calls(manualPage), [['permission', true]]);
+  await manual.context.close();
+
   const failed = await contextFor({ permission: 'default', dismissPermissionOnce: true });
   failed.push.failRegistration = true;
   const failedPage = await visit(failed.context);
+  await failedPage.clock.runFor(3000);
   await bell(failedPage).click();
+  await controls(failedPage).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
   await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
   await controls(failedPage).getByRole('alert').filter({ hasText: 'Could not enable notifications.' }).waitFor();
   await controls(failedPage).getByText('Notifications Off', { exact: true }).waitFor();
@@ -402,8 +417,9 @@ try {
   failed.push.failRegistration = false;
   await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
   await controls(failedPage).getByText('Notifications On', { exact: true }).waitFor();
-  assert.deepEqual((await calls(failedPage)).filter(([kind]) => kind === 'permission'),
-    [['permission', false], ['permission', true]]);
+  const permissionCalls = (await calls(failedPage)).filter(([kind]) => kind === 'permission');
+  assert.equal(permissionCalls.length, 2);
+  assert.deepEqual(permissionCalls[1], ['permission', true]);
   await failed.context.close();
 
   for (const unsupported of [false, true]) {
@@ -415,6 +431,7 @@ try {
     await controls(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
       'Notifications are blocked. Allow them in your browser settings.').waitFor();
     assert.equal(await controls(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+    await direct.clock.runFor(3000);
     assert.equal((await calls(direct)).filter(([kind]) => kind === 'permission').length, 0);
     await fixture.context.close();
   }

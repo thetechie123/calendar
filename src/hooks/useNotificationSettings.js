@@ -3,6 +3,8 @@ import { STORAGE_KEYS } from '../config/storageKeys.js';
 import { supabase } from '../utils/supabaseClient';
 import { canConfigureNotifications, getWebPushStatus, subscribeToWebPush, unsubscribeFromWebPush } from '../utils/webPush.js';
 
+const ENTRY_PROMPT_DELAY_MS = 3000;
+
 function readFlag(key) {
   try { return localStorage.getItem(key) === 'true'; } catch { return false; }
 }
@@ -68,6 +70,7 @@ export default function useNotificationSettings(open) {
 
   const changePush = useCallback(async enabled => {
     if (pending.current) return;
+    if (enabled) entryPromptRequested.current = true;
     pending.current = true;
     setBusy(true);
     setFeedback(null);
@@ -101,16 +104,24 @@ export default function useNotificationSettings(open) {
   }, [refreshStatus]);
 
   useEffect(() => {
-    const requestOnEntry = () => {
-      if (entryPromptRequested.current || pending.current || document.visibilityState !== 'visible'
-        || window.top !== window || !window.isSecureContext || !canConfigureNotifications()
-        || Notification.permission !== 'default') return;
-      entryPromptRequested.current = true;
-      void changePush(true);
+    if (window.top !== window || !window.isSecureContext || !canConfigureNotifications()) return;
+    let timer;
+    const canAsk = () => !entryPromptRequested.current && document.visibilityState === 'visible'
+      && Notification.permission === 'default';
+    const schedulePrompt = () => {
+      clearTimeout(timer);
+      if (canAsk()) {
+        timer = setTimeout(() => {
+          if (canAsk()) void changePush(true);
+        }, ENTRY_PROMPT_DELAY_MS);
+      }
     };
-    requestOnEntry();
-    document.addEventListener('visibilitychange', requestOnEntry);
-    return () => document.removeEventListener('visibilitychange', requestOnEntry);
+    schedulePrompt();
+    document.addEventListener('visibilitychange', schedulePrompt);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', schedulePrompt);
+    };
   }, [changePush]);
 
   return { ...status, dailyEnabled, busy, feedback, changePush };
