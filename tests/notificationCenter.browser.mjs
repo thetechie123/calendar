@@ -49,9 +49,10 @@ const legacyEndpoint = fakeEndpoint + '_legacy';
 const screens = process.env.NOTIFICATION_SCREENSHOTS;
 let browser;
 
-async function contextFor({ width = 390, theme = 'dark', permission = 'denied', legacy = false, unsupported = false } = {}) {
+async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
+  theme = 'dark', permission = 'denied', legacy = false, unsupported = false } = {}) {
   const context = await browser.newContext({
-    viewport: { width, height: width < 768 ? 844 : 920 },
+    viewport: { width, height },
     timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
   });
   context.setDefaultTimeout(8000);
@@ -176,7 +177,8 @@ async function visit(context, path = '/calendar') {
 
 const bell = page => page.getByRole('button', { name: /^Notifications(?:,|$)/ }).filter({ visible: true });
 const panel = page => page.getByRole('dialog');
-const gear = page => panel(page).getByRole('button', { name: 'Notification settings', exact: true });
+const controls = page => panel(page).getByRole('region', { name: 'Notification controls' });
+const disableNote = 'Disabling notifications also cancels pending background reminders on this device.';
 const calls = page => page.evaluate(() => window.notificationCalls);
 
 try {
@@ -184,8 +186,9 @@ try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   for (const width of [320, 360, 375, 390, 412, 768, 1024, 1440]) {
     for (const theme of ['dark', 'light']) {
-      const { context } = await contextFor({ width, theme });
+      const { context } = await contextFor({ width, theme, permission: 'granted' });
       const page = await visit(context);
+      await page.getByRole('button', { name: 'Not now', exact: true }).click();
       for (const lang of ['en', 'te']) {
         if (lang === 'te') await page.getByRole('button', { name: 'Switch to Telugu' }).click();
         const button = bell(page);
@@ -199,9 +202,14 @@ try {
         await button.click();
         const dialog = panel(page);
         await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
-        await dialog.getByRole('tab', { name: 'My reminders' }).waitFor();
+        await controls(page).getByText('Notifications Off', { exact: true }).waitFor();
+        const enable = controls(page).getByRole('button', { name: 'Enable Notifications' });
+        const enableBox = await enable.boundingBox();
+        assert.equal(await dialog.getByRole('button', { name: 'Notification settings' }).count(), 0);
         assert.equal(await dialog.getAttribute('lang'), 'en');
         const box = await dialog.boundingBox();
+        assert(enableBox && enableBox.height >= 40 && enableBox.y + enableBox.height <= box.y + box.height);
+        assert(enableBox.x >= box.x && enableBox.x + enableBox.width <= box.x + box.width);
         const heights = await page.evaluate(() => ({ screen: innerHeight, width: innerWidth }));
         assert(box.x >= 0 && box.x + box.width <= heights.width + 1);
         if (width < 768) assert(Math.abs(box.y + box.height - heights.screen) <= 1);
@@ -213,11 +221,14 @@ try {
         assert.equal(color, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(20, 25, 35)');
         if (screens && ((width === 390 && theme === 'dark' && lang === 'te') ||
           (width === 1440 && theme === 'light' && lang === 'en'))) {
-          await page.screenshot({ path: resolve(screens, `notification-center-${width}-${theme}.png`) });
+          await page.screenshot({ path: resolve(screens, `notification-centre-history-${width}-${theme}.png`) });
         }
         await dialog.getByRole('tab', { name: /^History/ }).focus();
         await page.keyboard.press('ArrowRight');
         assert.equal(await dialog.getByRole('tab', { name: 'My reminders' }).getAttribute('aria-selected'), 'true');
+        await dialog.getByRole('tabpanel', { name: 'My reminders' }).waitFor();
+        await page.keyboard.press('Tab');
+        assert(await enable.evaluate(node => node === document.activeElement));
         await page.keyboard.press('Escape');
         await dialog.waitFor({ state: 'hidden' });
         assert.equal(await button.evaluate(node => node === document.activeElement), true);
@@ -227,6 +238,28 @@ try {
     }
   }
   console.log('PASS 32 layout combinations across 8 widths, two site languages and light/dark themes');
+
+  const short = await contextFor({ width: 320, height: 568, permission: 'granted' });
+  const compact = await visit(short.context);
+  await compact.evaluate(() => {
+    for (let index = 0; index < 12; index++) {
+      const id = 'fixture-scroll-' + index;
+      localStorage.setItem('tirumala_notification_entry:' + id, JSON.stringify({
+        id, kind: 'reminder', title: 'Reminder ' + index, body: 'Fixture entry.', timestamp: Date.now() - index,
+      }));
+    }
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  });
+  await bell(compact).click();
+  await controls(compact).getByRole('button', { name: 'Enable Notifications' }).waitFor();
+  const compactFooter = await controls(compact).boundingBox();
+  await panel(compact).getByRole('tabpanel').evaluate(node => { node.scrollTop = node.scrollHeight; });
+  assert(await panel(compact).getByRole('tabpanel').evaluate(node => node.scrollTop > 0));
+  assert.deepEqual(await controls(compact).boundingBox(), compactFooter);
+  const compactDialog = await panel(compact).boundingBox();
+  assert(compactFooter.y + compactFooter.height <= compactDialog.y + compactDialog.height,
+    'The entire controls footer must fit inside the short dialog');
+  await short.context.close();
 
   const { context, push } = await contextFor({ permission: 'default' });
   const page = await visit(context);
@@ -254,10 +287,10 @@ try {
   await dialog.getByRole('button', { name: 'Read — ' + announcements[0].title }).waitFor();
   await dialog.getByRole('button', { name: 'Mark all as read' }).click();
   await second.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
-  await gear(page).click();
-  await dialog.getByText('Notifications On', { exact: true }).waitFor();
+  await controls(page).getByText('Notifications On', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('Browser permission', { exact: true }).count(), 0);
-  await gear(page).click();
+  assert.equal(await dialog.getByText('Web Push subscription', { exact: true }).count(), 0);
+  await controls(page).getByText(disableNote, { exact: true }).waitFor();
   await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
 
   await dialog.locator('summary').filter({ hasText: announcements[1].title }).click();
@@ -286,7 +319,7 @@ try {
   await dialog.getByRole('tab', { name: 'My reminders' }).click();
   await dialog.getByRole('link', { name: 'January procession' }).waitFor();
   await dialog.getByText('Background reminder', { exact: true }).waitFor();
-  if (screens) await page.screenshot({ path: resolve(screens, 'background-reminder-390-dark-te.png') });
+  if (screens) await page.screenshot({ path: resolve(screens, 'notification-centre-reminders-390-dark.png') });
   assert.equal(push.active, true);
   await bell(second).click();
   await panel(second).getByRole('tab', { name: 'My reminders' }).click();
@@ -311,10 +344,17 @@ try {
   await dialog.getByRole('alert').filter({ hasText: 'Could not load announcements' }).waitFor();
   await dialog.getByText('Reminder delivered earlier', { exact: true }).waitFor();
   push.failFeed = false;
-  await gear(page).click();
-  await dialog.getByRole('button', { name: 'Disable Notifications' }).click();
-  await dialog.getByText('Notifications Off', { exact: true }).waitFor();
+  push.reminders.set('pending-on-disable', { id: 'pending-on-disable', status: 'pending', eventId: 'fixture-future',
+    eventDate: '2027-01-05', title: 'January procession', remindAt: '2027-01-04T02:30:00Z' });
+  const disable = controls(page).getByRole('button', { name: 'Disable Notifications' });
+  assert.equal(await disable.getAttribute('aria-describedby'), 'notification-disable-note');
+  await disable.focus();
+  await page.keyboard.press('Enter');
+  await controls(page).getByText('Notifications Off', { exact: true }).waitFor();
+  assert(await controls(page).getByRole('button', { name: 'Enable Notifications' }).evaluate(node => node === document.activeElement));
+  await dialog.getByRole('tabpanel', { name: /^History/ }).getByText('Reminder delivered earlier', { exact: true }).waitFor();
   assert.equal(push.active, false);
+  assert.equal(push.reminders.size, 0);
   await page.reload();
   await bell(page).click();
   await panel(page).getByText('Reminder delivered earlier', { exact: true }).waitFor();
@@ -325,14 +365,12 @@ try {
   const legacy = await contextFor({ permission: 'granted', legacy: true });
   const legacyPage = await visit(legacy.context);
   await bell(legacyPage).click();
-  await gear(legacyPage).click();
-  await panel(legacyPage).getByText('Notifications Off', { exact: true }).waitFor();
+  await controls(legacyPage).getByText('Notifications Off', { exact: true }).waitFor();
   assert.equal((await calls(legacyPage)).length, 0);
-  await panel(legacyPage).getByRole('button', { name: 'Enable Notifications' }).click();
-  await panel(legacyPage).getByText('Notifications On', { exact: true }).waitFor();
+  await controls(legacyPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await controls(legacyPage).getByText('Notifications On', { exact: true }).waitFor();
   assert.deepEqual((await calls(legacyPage)).filter(([kind]) => ['unsubscribe', 'subscribe'].includes(kind)),
     [['unsubscribe', legacyEndpoint], ['subscribe', true]]);
-  await gear(legacyPage).click();
   await panel(legacyPage).getByText(announcements[0].title, { exact: true }).waitFor();
   await panel(legacyPage).getByRole('button', { name: 'Clear history', exact: true }).click();
   await panel(legacyPage).getByRole('button', { name: 'Clear history now' }).click();
@@ -345,14 +383,13 @@ try {
   failed.push.failRegistration = true;
   const failedPage = await visit(failed.context);
   await bell(failedPage).click();
-  await gear(failedPage).click();
-  await panel(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
-  await panel(failedPage).getByRole('alert').filter({ hasText: 'Could not enable notifications.' }).waitFor();
-  await panel(failedPage).getByText('Notifications Off', { exact: true }).waitFor();
+  await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await controls(failedPage).getByRole('alert').filter({ hasText: 'Could not enable notifications.' }).waitFor();
+  await controls(failedPage).getByText('Notifications Off', { exact: true }).waitFor();
   assert.equal(failed.push.active, false);
   failed.push.failRegistration = false;
-  await panel(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
-  await panel(failedPage).getByText('Notifications On', { exact: true }).waitFor();
+  await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await controls(failedPage).getByText('Notifications On', { exact: true }).waitFor();
   assert.equal((await calls(failedPage)).filter(([kind]) => kind === 'permission').length, 1);
   await failed.context.close();
 
@@ -361,11 +398,10 @@ try {
     const link = '/calendar?announcement=' + announcements[0].id;
     const direct = await visit(fixture.context, link);
     await panel(direct).getByText(announcements[0].body, { exact: true }).waitFor();
-    await gear(direct).click();
-    await panel(direct).getByText('Notifications Off', { exact: true }).waitFor();
-    await panel(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
+    await controls(direct).getByText('Notifications Off', { exact: true }).waitFor();
+    await controls(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
       'Notifications are blocked. Allow them in your browser settings.').waitFor();
-    assert.equal(await panel(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
+    assert.equal(await controls(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
     await fixture.context.close();
   }
   const offline = await contextFor();

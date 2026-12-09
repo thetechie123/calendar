@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Bell, CalendarDays, Check, ChevronDown, Clock, Megaphone, RefreshCw, Settings, X } from 'lucide-react';
+import { ArrowUpRight, Bell, CalendarDays, Check, ChevronDown, Clock, Megaphone, RefreshCw, X } from 'lucide-react';
 import { eventNotificationPath, formatNotificationTime } from '../../utils/eventNotifications.js';
 import { isModifiedClick } from '../../utils/navigation.js';
 import './notification-center.css';
@@ -64,30 +64,32 @@ function HistoryItem({ entry, markRead, onEvent, highlighted }) {
   );
 }
 
-function PushSettings({ settings }) {
+function NotificationControls({ settings }) {
   const { permission, subscription, canEnable, hasSubscription, busy, feedback, changePush } = settings;
   const checking = subscription === 'checking';
   const enabled = subscription === 'enabled' && permission === 'granted';
   const blocked = permission === 'denied';
   const canDisable = enabled || (blocked && hasSubscription);
+  const canTurnOn = canEnable && !checking && !blocked && !enabled;
+  const blockedMessage = 'Notifications are blocked. Allow them in your browser settings.';
   return (
-    <section className="notification-settings" aria-label="Notification settings">
-      <h3 className="font-bold" aria-live="polite">
-        {checking ? 'Checking notifications…' : enabled ? 'Notifications On' : 'Notifications Off'}
-      </h3>
-      <p>Get Srivari Temple alerts and administrator announcements even when this site is closed.</p>
-      {canDisable && <p>Disabling notifications cancels background reminders on this device.</p>}
-      {blocked && <p>Notifications are blocked. Allow them in your browser settings.</p>}
-      {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
-      {subscription === 'unknown' && canEnable && !feedback && <p>Could not check notifications. Try enabling them again.</p>}
-      <div className={actions}>
-        {canEnable && !checking && !blocked && !enabled && (
-          <button type="button" className="notification-primary" disabled={busy} onClick={() => changePush(true)}>
-            Enable Notifications
+    <section className="notification-controls" aria-label="Notification controls">
+      <div className={`${actions} notification-controls-row`}>
+        <h3 aria-live="polite">
+          {checking ? 'Checking notifications…' : enabled ? 'Notifications On' : 'Notifications Off'}
+        </h3>
+        {(canTurnOn || canDisable) && (
+          <button type="button" className={canTurnOn ? 'notification-primary' : undefined} aria-disabled={busy}
+            aria-describedby={canDisable ? 'notification-disable-note' : undefined}
+            onClick={() => { if (!busy) void changePush(canTurnOn); }}>
+            {canDisable ? 'Disable Notifications' : 'Enable Notifications'}
           </button>
         )}
-        {canDisable && <button type="button" disabled={busy} onClick={() => changePush(false)}>Disable Notifications</button>}
       </div>
+      {canDisable && <p id="notification-disable-note">Disabling notifications also cancels pending background reminders on this device.</p>}
+      {blocked && feedback?.message !== blockedMessage && <p>{blockedMessage}</p>}
+      {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
+      {subscription === 'unknown' && canEnable && !feedback && !blocked && <p>Could not check notifications. Try enabling them again.</p>}
       {busy && <p role="status">Updating notifications…</p>}
       {feedback && <p role={feedback.error ? 'alert' : 'status'}>{feedback.message}</p>}
     </section>
@@ -119,7 +121,6 @@ export default function NotificationCenter({
   const tabsRef = useRef({});
   const panelRef = useRef(null);
   const [tab, setTab] = useState('history');
-  const [showSettings, setShowSettings] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [reminderFeedback, setReminderFeedback] = useState(null);
   const [canceling, setCanceling] = useState(null);
@@ -173,48 +174,42 @@ export default function NotificationCenter({
     >
       <div className="notification-shell">
         <div className="notification-top">
-          <h2 id="notification-center-heading">{showSettings ? 'Notification settings' : 'Notifications'}</h2>
-          <button type="button" className="notification-icon" aria-label="Notification settings" aria-pressed={showSettings}
-            onClick={() => { setShowSettings(value => !value); setConfirmClear(false); }}
-          ><Settings aria-hidden="true" size={19} /></button>
+          <h2 id="notification-center-heading">Notifications</h2>
           <button type="button" autoFocus className="notification-icon" aria-label="Close notifications"
             onClick={dismiss}><X aria-hidden="true" size={20} /></button>
         </div>
-        {!showSettings && (
-          <div className="notification-tabs" role="tablist" aria-label="Notifications" onKeyDown={moveTabFocus}>
-            {tabs.map(value => (
-              <button type="button" key={value} ref={node => { tabsRef.current[value] = node; }}
-                role="tab" id={'notification-tab-' + value} aria-controls="notification-tab-panel"
-                aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} onClick={() => selectTab(value)}
-              >
-                {value === 'history' ? 'History' : 'My reminders'}
-                {value === 'history' && history.unreadCount > 0 && <span>{history.unreadCount}</span>}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="notification-tabs" role="tablist" aria-label="Notifications" onKeyDown={moveTabFocus}>
+          {tabs.map(value => (
+            <button type="button" key={value} ref={node => { tabsRef.current[value] = node; }}
+              role="tab" id={'notification-tab-' + value} aria-controls="notification-tab-panel"
+              aria-selected={tab === value} tabIndex={tab === value ? 0 : -1} onClick={() => selectTab(value)}
+            >
+              {value === 'history' ? 'History' : 'My reminders'}
+              {value === 'history' && history.unreadCount > 0 && <span>{history.unreadCount}</span>}
+            </button>
+          ))}
+        </div>
         <div className="notification-content" ref={panelRef} tabIndex={-1} id="notification-tab-panel"
-          role={showSettings ? undefined : 'tabpanel'}
-          aria-labelledby={showSettings ? undefined : 'notification-tab-' + tab}
+          role="tabpanel" aria-labelledby={'notification-tab-' + tab}
         >
-          {!showSettings && tab === 'reminders' && !enabled && (
+          {tab === 'reminders' && !enabled && (
             <p className="notification-status">Enable Notifications for reminders when the site is closed. In-app reminders appear while the site is open.</p>
           )}
-          {!showSettings && tab === 'reminders' && remindersLoading && (
+          {tab === 'reminders' && remindersLoading && (
             <p className="notification-status" role="status">Loading reminders…</p>
           )}
-          {!showSettings && tab === 'reminders' && remindersError && (
+          {tab === 'reminders' && remindersError && (
             <div className={actions}>
               <p className="notification-status" role="alert">Could not load background reminders.</p>
               <button type="button" onClick={refresh}>Retry</button>
             </div>
           )}
-          {!showSettings && tab === 'reminders' && reminderFeedback && (
+          {tab === 'reminders' && reminderFeedback && (
             <p className="notification-status" role={reminderFeedback.error ? 'alert' : 'status'}>
               {reminderFeedback.message}
             </p>
           )}
-          {showSettings ? <PushSettings settings={settings} /> : tab === 'history' ? (
+          {tab === 'history' ? (
             <>
               <div className={actions + ' mb-2'}>
                 <button type="button" aria-disabled={history.unreadCount === 0}
@@ -290,6 +285,7 @@ export default function NotificationCenter({
             </div>
           )}
         </div>
+        <NotificationControls settings={settings} />
       </div>
     </dialog>
   );
