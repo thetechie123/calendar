@@ -10,6 +10,7 @@ export const STORAGE_KEYS = Object.freeze({
   ADMIN_SESSION: "tirumala_admin_session",
 
   NOTIFICATIONS: "tirumala_notifications_enabled",
+  NOTIFICATION_PERMISSION_ATTEMPTED: "tirumala_notification_permission_attempted",
 
   TTD_LIVE_URL: "tirumala_ttd_live_url",
 

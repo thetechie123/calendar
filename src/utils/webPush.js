@@ -1,13 +1,15 @@
 import { disablePushSubscription, savePushSubscription } from "./ownedPushSubscription.js";
 import { forgetPushOwner, getOrCreatePushOwner, getPushOwner, listOwnedPushEndpoints } from "./pushOwnershipStore.js";
+import { needsNotificationHomeScreenApp } from "./notificationPermission.js";
 
 const owners = { get: getPushOwner, getOrCreate: getOrCreatePushOwner, forget: forgetPushOwner, list: listOwnedPushEndpoints };
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY?.trim();
 const SRIVARI_TEMPLES = ['tirumala-main'];
 
 function supportsPush() {
-  return typeof window !== 'undefined' && 'serviceWorker' in navigator &&
-    'PushManager' in window && 'Notification' in window;
+  return typeof window !== 'undefined' && window.isSecureContext &&
+    'serviceWorker' in navigator && 'PushManager' in window &&
+    typeof window.Notification?.requestPermission === 'function' && !needsNotificationHomeScreenApp(window);
 }
 
 function changeSubscription(operation) {
@@ -38,6 +40,9 @@ function applicationServerKey() {
 }
 
 export async function getWebPushStatus(client) {
+  if (needsNotificationHomeScreenApp(window)) {
+    return { permission: 'unavailable', subscription: 'unsupported', requiresHomeScreen: true };
+  }
   if (!supportsPush()) return { permission: 'unavailable', subscription: 'unsupported' };
   const permission = Notification.permission;
   const registration = await navigator.serviceWorker.getRegistration();

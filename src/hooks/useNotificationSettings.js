@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { STORAGE_KEYS } from '../config/storageKeys.js';
 import { supabase } from '../utils/supabaseClient';
+import { claimFirstNotificationPrompt, rememberNotificationPermissionAttempt } from '../utils/notificationPermission.js';
 import { canConfigureNotifications, getWebPushStatus, subscribeToWebPush, unsubscribeFromWebPush } from '../utils/webPush.js';
-
-const ENTRY_PROMPT_DELAY_MS = 3000;
 
 function readFlag(key) {
   try { return localStorage.getItem(key) === 'true'; } catch { return false; }
@@ -20,7 +19,6 @@ export default function useNotificationSettings(open) {
   const [feedback, setFeedback] = useState(null);
   const requestVersion = useRef(0);
   const pending = useRef(false);
-  const entryPromptRequested = useRef(false);
 
   const refreshStatus = useCallback(async () => {
     const version = ++requestVersion.current;
@@ -70,7 +68,7 @@ export default function useNotificationSettings(open) {
 
   const changePush = useCallback(async enabled => {
     if (pending.current) return;
-    if (enabled) entryPromptRequested.current = true;
+    rememberNotificationPermissionAttempt(window);
     pending.current = true;
     setBusy(true);
     setFeedback(null);
@@ -104,23 +102,20 @@ export default function useNotificationSettings(open) {
   }, [refreshStatus]);
 
   useEffect(() => {
-    if (window.top !== window || !window.isSecureContext || !canConfigureNotifications()) return;
-    let timer;
-    const canAsk = () => !entryPromptRequested.current && document.visibilityState === 'visible'
-      && Notification.permission === 'default';
-    const schedulePrompt = () => {
-      clearTimeout(timer);
-      if (canAsk()) {
-        timer = setTimeout(() => {
-          if (canAsk()) void changePush(true);
-        }, ENTRY_PROMPT_DELAY_MS);
-      }
+    if (window.top !== window || !canConfigureNotifications()) return;
+    const root = document.getElementById('root');
+    const onFirstClick = event => {
+      if (pending.current || !claimFirstNotificationPrompt(window, event)) return;
+      // Keep the native request in the click stack while the original event continues.
+      void changePush(true);
     };
-    schedulePrompt();
-    document.addEventListener('visibilitychange', schedulePrompt);
+    // React's delegated handlers run first on the root. A React stopPropagation still
+    // allows this root listener to run, and gesture-consuming actions keep priority.
+    root?.addEventListener('click', onFirstClick, { passive: true });
+    document.addEventListener('click', onFirstClick, { passive: true });
     return () => {
-      clearTimeout(timer);
-      document.removeEventListener('visibilitychange', schedulePrompt);
+      root?.removeEventListener('click', onFirstClick);
+      document.removeEventListener('click', onFirstClick);
     };
   }, [changePush]);
 

@@ -65,7 +65,7 @@ function HistoryItem({ entry, markRead, onEvent, highlighted }) {
 }
 
 function NotificationControls({ settings }) {
-  const { permission, subscription, canEnable, hasSubscription, busy, feedback, changePush } = settings;
+  const { permission, subscription, canEnable, hasSubscription, requiresHomeScreen, busy, feedback, changePush } = settings;
   const checking = subscription === 'checking';
   const enabled = subscription === 'enabled' && permission === 'granted';
   const blocked = permission === 'denied';
@@ -88,7 +88,8 @@ function NotificationControls({ settings }) {
       </div>
       {canDisable && <p id="notification-disable-note">Disabling notifications also cancels pending background reminders on this device.</p>}
       {blocked && feedback?.message !== blockedMessage && <p>{blockedMessage}</p>}
-      {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
+      {!checking && !blocked && !canEnable && !enabled && <p>{requiresHomeScreen
+        ? 'Add this site to your Home Screen to enable notifications.' : 'Notifications are unavailable on this browser.'}</p>}
       {subscription === 'unknown' && canEnable && !feedback && !blocked && <p>Could not check notifications. Try enabling them again.</p>}
       {busy && <p role="status">{permission === 'default'
         ? 'Check your browser’s address bar for the permission request.' : 'Updating notifications…'}</p>}

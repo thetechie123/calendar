@@ -10,6 +10,8 @@ import { processDueReminders } from '../processPersonalReminders.mjs';
 import { announcementPushPath } from '../src/utils/announcementLinks.js';
 import { eventNotificationPath, findDailyAlertEvent, formatNotificationTime } from '../src/utils/eventNotifications.js';
 import { canUseEnglishAnnouncementCopy, getNotificationEventTitle } from '../src/utils/notificationCopy.js';
+import { claimFirstNotificationPrompt, needsNotificationHomeScreenApp } from '../src/utils/notificationPermission.js';
+import { STORAGE_KEYS } from '../src/config/storageKeys.js';
 import { fetchPublicNotifications } from '../src/utils/publicNotifications.js';
 import { savePushSubscription } from '../src/utils/ownedPushSubscription.js';
 import {
@@ -19,6 +21,49 @@ import {
 const notice = (n, time) => ({
   id: '00000000-0000-4000-8000-' + String(n).padStart(12, '0'),
   title: 'Announcement ' + n, body: 'Details', published_at: time,
+});
+
+test('automatic permission is claimed only by a trusted, eligible click and is remembered across pages and tabs', () => {
+  const rows = new Map();
+  const storage = { getItem: key => rows.get(key) ?? null, setItem: (key, value) => rows.set(key, value) };
+  const browser = () => ({ Notification: { permission: 'default' }, localStorage: storage,
+    navigator: { userActivation: { isActive: true } } });
+  const click = { isTrusted: true, composedPath: () => [] };
+  const tab = browser();
+  assert.equal(claimFirstNotificationPrompt(tab, { ...click, isTrusted: false }), false);
+  tab.navigator.userActivation.isActive = false;
+  assert.equal(claimFirstNotificationPrompt(tab, click), false);
+  tab.navigator.userActivation.isActive = true;
+  for (const permission of ['denied', 'granted']) {
+    tab.Notification.permission = permission;
+    assert.equal(claimFirstNotificationPrompt(tab, click), false);
+  }
+  tab.Notification.permission = 'default';
+  rows.set(STORAGE_KEYS.NOTIFICATIONS, 'false');
+  assert.equal(claimFirstNotificationPrompt(tab, click), false);
+  rows.delete(STORAGE_KEYS.NOTIFICATIONS);
+  const newTabLink = { matches: selector => selector === 'a[href]', hasAttribute: () => false, target: '_blank' };
+  const nativeSelect = { matches: selector => selector.includes('select') };
+  assert.equal(claimFirstNotificationPrompt(tab, { ...click, composedPath: () => [newTabLink] }), false);
+  assert.equal(claimFirstNotificationPrompt(tab, { ...click, composedPath: () => [nativeSelect] }), false);
+  assert.equal(claimFirstNotificationPrompt(tab, click), true);
+  assert.equal(claimFirstNotificationPrompt(tab, click), false);
+  assert.equal(claimFirstNotificationPrompt(browser(), click), false);
+  assert.equal(rows.get(STORAGE_KEYS.NOTIFICATION_PERMISSION_ATTEMPTED), 'true');
+
+  const noStorage = browser();
+  Object.defineProperty(noStorage, 'localStorage', { get() { throw new Error('Storage blocked'); } });
+  assert.equal(claimFirstNotificationPrompt(noStorage, click), true);
+  assert.equal(claimFirstNotificationPrompt(noStorage, click), false);
+});
+
+test('iOS browser tabs require the Home Screen app, including iPad with a desktop user agent', () => {
+  const device = (navigator, matches = false) => ({ navigator, matchMedia: () => ({ matches }) });
+  assert(needsNotificationHomeScreenApp(device({ userAgent: 'iPhone' })));
+  assert(needsNotificationHomeScreenApp(device({ userAgent: 'Macintosh', platform: 'MacIntel', maxTouchPoints: 5 })));
+  assert(!needsNotificationHomeScreenApp(device({ userAgent: 'iPhone', standalone: true })));
+  assert(!needsNotificationHomeScreenApp(device({ userAgent: 'iPad' }, true)));
+  assert(!needsNotificationHomeScreenApp(device({ userAgent: 'Macintosh', platform: 'MacIntel', maxTouchPoints: 0 })));
 });
 
 function mockFeed(...responses) {

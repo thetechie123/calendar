@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, mkdir } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { chromium } from 'playwright';
+import { chromium, firefox, webkit } from 'playwright';
 
 const root = resolve(process.argv[2] || 'dist');
 const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
@@ -50,21 +50,26 @@ const screens = process.env.NOTIFICATION_SCREENSHOTS;
 let browser;
 
 async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
-  theme = 'dark', permission = 'denied', legacy = false, unsupported = false, dismissPermissionOnce = false } = {}) {
+  theme = 'dark', permission = 'denied', legacy = false, unsupported = false, dismissPermissionOnce = false,
+  disabledPreference = false, ios = false, standalone = false } = {}) {
   const context = await browser.newContext({
     viewport: { width, height },
-    timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
+    timezoneId: 'America/Los_Angeles', serviceWorkers: 'block', hasTouch: ios,
+    userAgent: ios ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1' : undefined,
   });
   context.setDefaultTimeout(8000);
   const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false, reminders: new Map() };
-  await context.addInitScript(({ theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint }) => {
+  await context.addInitScript(({ theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint,
+    disabledPreference, ios, standalone }) => {
     localStorage.setItem('tirumala_theme_mode_v2', JSON.stringify(theme));
+    if (disabledPreference) localStorage.setItem('tirumala_notifications_enabled', 'false');
+    if (ios) Object.defineProperty(navigator, 'standalone', { value: standalone });
     window.notificationCalls = [];
     let currentPermission = permission;
     Object.defineProperty(window, 'Notification', { configurable: true, value: class {
       static get permission() { return currentPermission; }
       static async requestPermission() {
-        window.notificationCalls.push(['permission', navigator.userActivation.isActive]);
+        window.notificationCalls.push(['permission', navigator.userActivation?.isActive]);
         if (dismissPermissionOnce && !sessionStorage.getItem('fixture-dismissed-permission')) {
           sessionStorage.setItem('fixture-dismissed-permission', 'true');
           return currentPermission;
@@ -107,7 +112,8 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
         getRegistration: async () => worker, register: async () => worker, ready: Promise.resolve(worker),
       },
     });
-  }, { theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint });
+  }, { theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint,
+    disabledPreference, ios, standalone });
 
   await context.route('**/*', async route => {
     const request = route.request();
@@ -172,6 +178,8 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
 
 async function visit(context, path = '/calendar') {
   const page = await context.newPage();
+  // WebKit needs a committed blank document before the clock fixture is installed.
+  if (context.browser().browserType().name() === 'webkit') await page.goto('about:blank');
   await page.clock.install({ time: new Date(now - 60_000) });
   await page.clock.pauseAt(new Date(now));
   await page.goto(base + path);
@@ -184,11 +192,16 @@ const panel = page => page.getByRole('dialog');
 const controls = page => panel(page).getByRole('region', { name: 'Notification controls' });
 const disableNote = 'Disabling notifications also cancels pending background reminders on this device.';
 const calls = page => page.evaluate(() => window.notificationCalls);
+const bounds = locator => locator.evaluate(node => node.getBoundingClientRect().toJSON());
 
 try {
   if (screens) await mkdir(screens, { recursive: true });
-  browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
-  for (const width of [320, 360, 375, 390, 412, 768, 1024, 1440]) {
+  const engine = process.env.NOTIFICATION_BROWSER_ENGINE || 'chromium';
+  const browserType = { chromium, firefox, webkit }[engine];
+  assert(browserType, `Unknown browser engine ${engine}`);
+  browser = await browserType.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
+  const widths = engine === 'chromium' ? [320, 360, 375, 390, 412, 768, 1024, 1440] : [390, 1440];
+  for (const width of widths) {
     for (const theme of ['dark', 'light']) {
       const { context } = await contextFor({ width, theme, permission: 'granted' });
       const page = await visit(context);
@@ -207,10 +220,10 @@ try {
         await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
         await controls(page).getByText('Notifications Off', { exact: true }).waitFor();
         const enable = controls(page).getByRole('button', { name: 'Enable Notifications' });
-        const enableBox = await enable.boundingBox();
+        const enableBox = await bounds(enable);
         assert.equal(await dialog.getByRole('button', { name: 'Notification settings' }).count(), 0);
         assert.equal(await dialog.getAttribute('lang'), 'en');
-        const box = await dialog.boundingBox();
+        const box = await bounds(dialog);
         assert(enableBox && enableBox.height >= 40 && enableBox.y + enableBox.height <= box.y + box.height);
         assert(enableBox.x >= box.x && enableBox.x + enableBox.width <= box.x + box.width);
         const heights = await page.evaluate(() => ({ screen: innerHeight, width: innerWidth }));
@@ -240,7 +253,7 @@ try {
       await context.close();
     }
   }
-  console.log('PASS 32 layout combinations across 8 widths, two site languages and light/dark themes');
+  console.log(`PASS ${widths.length * 4} ${engine} layout combinations across widths, site languages and themes`);
 
   const short = await contextFor({ width: 320, height: 568, permission: 'granted' });
   const compact = await visit(short.context);
@@ -255,37 +268,33 @@ try {
   });
   await bell(compact).click();
   await controls(compact).getByRole('button', { name: 'Enable Notifications' }).waitFor();
-  const compactFooter = await controls(compact).boundingBox();
+  const compactFooter = await bounds(controls(compact));
   await panel(compact).getByRole('tabpanel').evaluate(node => { node.scrollTop = node.scrollHeight; });
   assert(await panel(compact).getByRole('tabpanel').evaluate(node => node.scrollTop > 0));
-  assert.deepEqual(await controls(compact).boundingBox(), compactFooter);
-  const compactDialog = await panel(compact).boundingBox();
+  assert.deepEqual(await bounds(controls(compact)), compactFooter);
+  const compactDialog = await bounds(panel(compact));
   assert(compactFooter.y + compactFooter.height <= compactDialog.y + compactDialog.height,
     'The entire controls footer must fit inside the short dialog');
   await short.context.close();
 
-  const { context, push } = await contextFor({ permission: 'default', dismissPermissionOnce: true });
+  const { context, push } = await contextFor({ permission: 'default' });
   const page = await visit(context);
   assert.equal(await page.getByRole('heading', { name: 'Get Tirumala alerts' }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Enable Notifications' }).count(), 0);
-  await page.clock.runFor(2999);
+  await page.clock.runFor(4000);
   assert.deepEqual(await calls(page), []);
-  await page.clock.runFor(1);
-  await bell(page).click();
-  const enableNotifications = controls(page).getByRole('button', { name: 'Enable Notifications' });
-  await enableNotifications.waitFor();
-  await controls(page).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
-  assert.deepEqual((await calls(page)).map(([kind]) => kind), ['permission']);
-  assert(!push.calls.includes('register_owned_push_subscription'));
-
-  await page.reload();
-  await bell(page).waitFor();
-  await page.clock.runFor(3000);
+  await page.locator('header').getByRole('link', { name: 'Glossary / Meanings' }).evaluate(node => node.click());
+  await page.waitForURL('**/glossary');
+  assert.deepEqual(await calls(page), []);
+  await page.locator('header').getByRole('link', { name: /Calendar/ }).click();
+  await page.waitForURL('**/calendar');
   await bell(page).click();
   await controls(page).getByText('Notifications On', { exact: true }).waitFor();
   await panel(page).getByRole('button', { name: 'Close notifications' }).click();
   const setupCalls = (await calls(page)).filter(([type]) => ['permission', 'subscribe', 'unsubscribe'].includes(type));
   assert.deepEqual(setupCalls.map(([type]) => type), ['permission', 'subscribe']);
+  assert.deepEqual(setupCalls[0], ['permission', true]);
+  assert.equal(push.reminders.size, 0);
   const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));
   const mutationsBeforeTranslation = subscriptionMutations();
   await page.getByRole('button', { name: 'Switch to Telugu' }).click();
@@ -295,14 +304,19 @@ try {
 
   // A second tab observes per-notification read markers written by the first tab.
   const second = await visit(context);
+  await bell(second).click();
+  const secondHistory = panel(second);
+  await secondHistory.getByText(announcements[1].title, { exact: true }).waitFor();
   await bell(page).click();
   const dialog = panel(page);
   const announcement = dialog.locator('summary').filter({ hasText: announcements[0].title });
   await announcement.click();
   await dialog.getByText(announcements[0].body, { exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Read — ' + announcements[0].title }).waitFor();
+  await dialog.getByText(announcements[1].title, { exact: true }).waitFor();
   await dialog.getByRole('button', { name: 'Mark all as read' }).click();
-  await second.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
+  await secondHistory.getByRole('button', { name: 'Read — ' + announcements[1].title, exact: true }).waitFor();
+  await secondHistory.getByRole('button', { name: 'Close notifications' }).click();
   await controls(page).getByText('Notifications On', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('Browser permission', { exact: true }).count(), 0);
   assert.equal(await dialog.getByText('Web Push subscription', { exact: true }).count(), 0);
@@ -397,17 +411,30 @@ try {
 
   const manual = await contextFor({ permission: 'default', dismissPermissionOnce: true });
   const manualPage = await visit(manual.context);
+  const manualSecondTab = await visit(manual.context);
+  await manualPage.getByLabel('Select month').click();
+  await manualPage.keyboard.press('Escape');
+  assert.deepEqual(await calls(manualPage), []);
   await bell(manualPage).click();
-  await controls(manualPage).getByRole('button', { name: 'Enable Notifications' }).click();
   await controls(manualPage).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
-  await manualPage.clock.runFor(3000);
+  assert(!manual.push.calls.includes('register_owned_push_subscription'));
+  await panel(manualPage).getByRole('button', { name: 'Close notifications' }).click();
   assert.deepEqual(await calls(manualPage), [['permission', true]]);
+  await bell(manualSecondTab).click();
+  await controls(manualSecondTab).getByText('Notifications Off', { exact: true }).waitFor();
+  assert.deepEqual(await calls(manualSecondTab), []);
+  await manualPage.reload();
+  await bell(manualPage).click();
+  await controls(manualPage).getByText('Notifications Off', { exact: true }).waitFor();
+  assert.deepEqual(await calls(manualPage), []);
+  await controls(manualPage).getByRole('button', { name: 'Enable Notifications' }).click();
+  await controls(manualPage).getByText('Notifications On', { exact: true }).waitFor();
+  assert.equal((await calls(manualPage)).filter(([type]) => type === 'permission').length, 1);
   await manual.context.close();
 
   const failed = await contextFor({ permission: 'default', dismissPermissionOnce: true });
   failed.push.failRegistration = true;
   const failedPage = await visit(failed.context);
-  await failedPage.clock.runFor(3000);
   await bell(failedPage).click();
   await controls(failedPage).getByRole('alert').filter({ hasText: 'Notifications are still off.' }).waitFor();
   await controls(failedPage).getByRole('button', { name: 'Enable Notifications' }).click();
@@ -427,13 +454,34 @@ try {
     const link = '/calendar?announcement=' + announcements[0].id;
     const direct = await visit(fixture.context, link);
     await panel(direct).getByText(announcements[0].body, { exact: true }).waitFor();
+    await panel(direct).getByRole('tab', { name: 'My reminders' }).click();
     await controls(direct).getByText('Notifications Off', { exact: true }).waitFor();
     await controls(direct).getByText(unsupported ? 'Notifications are unavailable on this browser.' :
       'Notifications are blocked. Allow them in your browser settings.').waitFor();
     assert.equal(await controls(direct).getByRole('button', { name: 'Enable Notifications' }).count(), 0);
-    await direct.clock.runFor(3000);
     assert.equal((await calls(direct)).filter(([kind]) => kind === 'permission').length, 0);
     await fixture.context.close();
+  }
+
+  const disabled = await contextFor({ permission: 'default', disabledPreference: true });
+  const disabledPage = await visit(disabled.context);
+  await bell(disabledPage).click();
+  await controls(disabledPage).getByRole('button', { name: 'Enable Notifications' }).waitFor();
+  assert.deepEqual(await calls(disabledPage), []);
+  await disabled.context.close();
+
+  for (const standalone of [false, true]) {
+    const apple = await contextFor({ ios: true, standalone, permission: 'default' });
+    const applePage = await visit(apple.context);
+    await bell(applePage).tap();
+    if (standalone) {
+      await controls(applePage).getByText('Notifications On', { exact: true }).waitFor();
+      assert.deepEqual((await calls(applePage)).filter(([kind]) => kind === 'permission'), [['permission', true]]);
+    } else {
+      await controls(applePage).getByText('Add this site to your Home Screen to enable notifications.').waitFor();
+      assert.deepEqual(await calls(applePage), []);
+    }
+    await apple.context.close();
   }
   const offline = await contextFor();
   const cachedId = '00000000-0000-4000-8000-000000000099';
