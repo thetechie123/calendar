@@ -16,8 +16,9 @@ import {
 } from "lucide-react";
 import { supabase } from "../../utils/supabaseClient";
 import { toast } from "../../utils/toast";
+import AdminAnnouncementForm from './AdminAnnouncementForm';
 
-export default function AdminNotificationManager({ lang = "en", themeMode = "dark" }) {
+export default function AdminNotificationManager({ themeMode = "dark", events }) {
   const isLight = themeMode === "light";
 
   // Form State
@@ -177,7 +178,8 @@ export default function AdminNotificationManager({ lang = "en", themeMode = "dar
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" lang="en">
+      <AdminAnnouncementForm events={events} />
       {/* HEADER CARD — SUBSCRIBER STATS */}
       <div className="p-4 rounded-2xl bg-[#141923] border border-[#D4AF37]/40 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-3">

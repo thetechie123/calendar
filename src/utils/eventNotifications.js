@@ -7,6 +7,25 @@ const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+export function isCalendarDate(date) {
+  if (typeof date !== 'string' || !DATE.test(date)) return false;
+  const midnight = Date.parse(date + 'T00:00:00+05:30');
+  return Number.isFinite(midnight) && getISTNowComponents(new Date(midnight)).dateStr === date;
+}
+
+export function eventNotificationPath(eventId, date) {
+  if (typeof eventId !== 'string' || !eventId.trim() || !isCalendarDate(date)) return null;
+  return '/calendar?' + new URLSearchParams({ event: eventId, eventDay: date }).toString();
+}
+
+const notificationTime = new Intl.DateTimeFormat('en-IN', {
+  timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short',
+});
+
+export function formatNotificationTime(time) {
+  return notificationTime.format(time) + ' IST';
+}
+
 export function normalizeEventFlag(value, fallback) {
   if (value == null) return fallback;
   const normalized = String(value).trim().toLowerCase();
@@ -59,7 +78,7 @@ export function findDailyAlertEvent(events, now = Date.now()) {
     const temple = event.templeId ?? event.temple_id;
     const startDate = event.startDate ?? event.start_date;
     const endDate = event.endDate ?? event.end_date ?? startDate;
-    if (!startDate || (temple && temple !== 'tirumala-main') || today < startDate || today > endDate) return false;
+    if (!startDate || temple !== 'tirumala-main' || today < startDate || today > endDate) return false;
     return event.category !== 'quota-release' || getReminderStart(event, now) != null;
   });
 }

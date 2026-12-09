@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile, mkdir } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
+import { chromium } from 'playwright';
+
+const root = resolve(process.argv[2] || 'dist');
+const contentTypes = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const server = createServer(async (request, response) => {
+  try {
+    const path = new URL(request.url, 'http://localhost').pathname;
+    const file = resolve(root, extname(path) ? '.' + path : 'index.html');
+    if (!file.startsWith(root + sep)) throw new Error('Outside build');
+    const body = await readFile(file);
+    response.writeHead(200, { 'Content-Type': contentTypes[extname(file)] || 'application/octet-stream' }).end(body);
+  } catch {
+    response.writeHead(404).end();
+  }
+});
+await new Promise((ready, reject) => server.once('error', reject).listen(0, '127.0.0.1', ready));
+const base = 'http://127.0.0.1:' + server.address().port;
+const announcements = [
+  {
+    id: '00000000-0000-4000-8000-000000000011', title: 'Pilgrim information desk',
+    body: 'Visit the main information desk for assistance with your temple visit. The desk opens at 8:00 am IST.',
+    published_at: '2026-12-09T03:00:00+00:00',
+  },
+  {
+    id: '00000000-0000-4000-8000-000000000012', title: 'January festival schedule',
+    body: 'See the calendar for the January procession.',
+    event_id: 'fixture-future', event_date: '2027-01-05', published_at: '2026-12-09T02:00:00+00:00',
+  },
+];
+const today = '2026-12-09';
+const now = Date.parse(today + 'T09:00:00+05:30');
+const cloudEvents = [
+  {
+    id: 'fixture-daily', title: 'Tirumala evening procession', title_te: 'తిరుమల ఊరేగింపు',
+    start_date: today, start_time: '19:30:00',
+  },
+  {
+    id: 'fixture-future', title: 'January procession', title_te: 'జనవరి ఊరేగింపు',
+    start_date: '2027-01-05', start_time: '15:00:00',
+  },
+].map(row => ({ ...row, temple_id: 'tirumala-main', category: 'special-puja', notification_eligible: true }));
+const reminderKey = 'tirumala_verse_reminders';
+const fakeEndpoint = 'https://fcm.googleapis.com/fcm/send/fixture';
+const legacyEndpoint = fakeEndpoint + '_legacy';
+const screens = process.env.NOTIFICATION_SCREENSHOTS;
+let browser;
+
+async function contextFor({ width = 390, theme = 'dark', permission = 'denied', legacy = false } = {}) {
+  const context = await browser.newContext({
+    viewport: { width, height: width < 768 ? 844 : 920 },
+    timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
+  });
+  context.setDefaultTimeout(8000);
+  const push = { active: false, revision: 1, calls: [], failFeed: false };
+  await context.addInitScript(({ theme, permission, legacy, fakeEndpoint, legacyEndpoint }) => {
+    localStorage.setItem('tirumala_theme_mode_v2', JSON.stringify(theme));
+    window.notificationCalls = [];
+    let currentPermission = permission;
+    Object.defineProperty(window, 'Notification', { configurable: true, value: class {
+      static get permission() { return currentPermission; }
+      static async requestPermission() {
+        window.notificationCalls.push(['permission', navigator.userActivation.isActive]);
+        currentPermission = 'granted';
+        return currentPermission;
+      }
+      constructor(title, options) { window.notificationCalls.push(['native', title, options.body]); }
+    } });
+    Object.defineProperty(window, 'PushManager', { configurable: true, value: class {} });
+    if (legacy && !sessionStorage.getItem('fixture-initialized')) localStorage.setItem('fixture-endpoint', legacyEndpoint);
+    sessionStorage.setItem('fixture-initialized', 'true');
+    const makeSubscription = endpoint => ({
+      endpoint, toJSON: () => ({ endpoint, keys: { p256dh: 'fixture-key', auth: 'fixture-auth' } }),
+      unsubscribe: async () => {
+        window.notificationCalls.push(['unsubscribe', endpoint]);
+        localStorage.removeItem('fixture-endpoint');
+        return true;
+      },
+    });
+    const worker = {
+      update: async () => {},
+      showNotification: async (...args) => { window.notificationCalls.push(['native-daily', ...args]); },
+      pushManager: {
+        getSubscription: async () => {
+          const endpoint = localStorage.getItem('fixture-endpoint');
+          return endpoint ? makeSubscription(endpoint) : null;
+        },
+        subscribe: async () => {
+          window.notificationCalls.push(['subscribe', navigator.userActivation.isActive]);
+          localStorage.setItem('fixture-endpoint', fakeEndpoint);
+          return makeSubscription(fakeEndpoint);
+        },
+      },
+    };
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: {
+        getRegistration: async () => worker, register: async () => worker, ready: Promise.resolve(worker),
+      },
+    });
+  }, { theme, permission, legacy, fakeEndpoint, legacyEndpoint });
+
+  await context.route('**/*', async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === base) return route.continue();
+    if (url.hostname !== 'notification-fixture.supabase.co' && url.pathname !== '/rest/v1/events') return route.abort();
+    const headers = {
+      'access-control-allow-origin': '*',
+      'access-control-allow-headers': 'authorization,apikey,content-type,x-client-info,accept-profile,content-profile',
+    };
+    if (request.method() === 'OPTIONS') return route.fulfill({ status: 204, headers });
+    let json = [];
+    if (url.pathname === '/rest/v1/events') json = cloudEvents;
+    if (url.pathname === '/rest/v1/public_notifications') {
+      assert.equal(request.method(), 'GET');
+      assert.equal(url.searchParams.get('published_at'), 'not.is.null');
+      if (push.failFeed) return route.fulfill({ status: 500, headers, json: { message: 'fixture offline' } });
+      json = announcements;
+    }
+    if (url.pathname.includes('/rpc/')) {
+      const rpc = url.pathname.split('/').at(-1);
+      push.calls.push(rpc);
+      if (rpc === 'get_owned_push_subscription') {
+        json = { active: push.active, revision: push.revision, temples: ['tirumala-main'] };
+      } else if (rpc === 'register_owned_push_subscription') {
+        const input = request.postDataJSON();
+        assert.deepEqual(input.p_subscribed_temples, ['tirumala-main']);
+        assert.equal(input.p_endpoint, fakeEndpoint);
+        assert.match(input.p_owner_token, /^[a-f0-9]{64}$/);
+        push.active = true;
+        json = { active: true, revision: push.revision, temples: ['tirumala-main'] };
+      } else if (rpc === 'change_owned_push_subscription') {
+        const input = request.postDataJSON();
+        assert.equal(input.p_expected_revision, push.revision);
+        assert.equal(input.p_subscribed_temples, null);
+        push.active = false;
+        push.revision++;
+        json = true;
+      }
+    }
+    return route.fulfill({ headers, json });
+  });
+  return { context, push };
+}
+
+async function visit(context, path = '/calendar') {
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date(now - 1) });
+  await page.clock.pauseAt(new Date(now));
+  await page.goto(base + path);
+  await bell(page).waitFor();
+  return page;
+}
+
+const bell = page => page.getByRole('button', { name: /^Notifications(?:,|$)/ }).filter({ visible: true });
+const panel = page => page.getByRole('dialog');
+const gear = page => panel(page).getByRole('button', { name: 'Notification settings', exact: true });
+const calls = page => page.evaluate(() => window.notificationCalls);
+
+try {
+  if (screens) await mkdir(screens, { recursive: true });
+  browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
+  for (const width of [320, 360, 375, 390, 412, 768, 1024, 1440]) {
+    for (const theme of ['dark', 'light']) {
+      const { context } = await contextFor({ width, theme });
+      const page = await visit(context);
+      for (const lang of ['en', 'te']) {
+        if (lang === 'te') await page.getByRole('button', { name: 'Switch to Telugu' }).click();
+        const button = bell(page);
+        const anchor = await button.boundingBox();
+        assert(anchor && anchor.x >= 0 && anchor.x + anchor.width <= width);
+        const live = page.getByTitle('Watch TTD Daily YouTube Live Stream').filter({ visible: true });
+        const liveBox = await live.boundingBox();
+        assert(liveBox && Math.abs(liveBox.y - anchor.y) < 20);
+        const headerHeight = (await page.locator('header').first().boundingBox()).height;
+        if (width < 768) assert(headerHeight < 100, 'Mobile header should stay in two rows');
+        await button.click();
+        const dialog = panel(page);
+        await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
+        await dialog.getByRole('tab', { name: 'My reminders' }).waitFor();
+        assert.equal(await dialog.getAttribute('lang'), 'en');
+        const box = await dialog.boundingBox();
+        const heights = await page.evaluate(() => ({ screen: innerHeight, width: innerWidth }));
+        assert(box.x >= 0 && box.x + box.width <= heights.width + 1);
+        if (width < 768) assert(Math.abs(box.y + box.height - heights.screen) <= 1);
+        else {
+          assert(Math.abs(box.y - anchor.y - anchor.height - 8) <= 1);
+          assert(Math.abs(box.x + box.width - Math.min(width - 12, anchor.x + anchor.width)) <= 1);
+        }
+        const color = await dialog.evaluate(node => getComputedStyle(node).backgroundColor);
+        assert.equal(color, theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(20, 25, 35)');
+        if (screens && ((width === 390 && theme === 'dark' && lang === 'te') ||
+          (width === 1440 && theme === 'light' && lang === 'en'))) {
+          await page.screenshot({ path: resolve(screens, `notification-center-${width}-${theme}.png`) });
+        }
+        await dialog.getByRole('tab', { name: /^History/ }).focus();
+        await page.keyboard.press('ArrowRight');
+        assert.equal(await dialog.getByRole('tab', { name: 'My reminders' }).getAttribute('aria-selected'), 'true');
+        await page.keyboard.press('Escape');
+        await dialog.waitFor({ state: 'hidden' });
+        assert.equal(await button.evaluate(node => node === document.activeElement), true);
+        assert.equal((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)).length, 0);
+      }
+      await context.close();
+    }
+  }
+  console.log('PASS 32 layout combinations across 8 widths, two site languages and light/dark themes');
+
+  const { context, push } = await contextFor({ permission: 'default' });
+  const page = await visit(context);
+  const invitation = page.getByRole('region', { name: 'Tirumala alert invitation' });
+  await invitation.waitFor();
+  assert.equal((await calls(page)).length, 0);
+  await invitation.getByRole('button', { name: 'Enable Web Push' }).click();
+  await page.getByText('Web Push enabled.', { exact: true }).waitFor();
+  assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)),
+    [['permission', true], ['subscribe', true]]);
+  await page.getByRole('button', { name: 'Switch to Telugu' }).click();
+  assert.equal((await calls(page)).filter(([type]) => type === 'subscribe').length, 1);
+
+  // A second tab observes per-notification read markers written by the first tab.
+  const second = await visit(context);
+  await bell(page).click();
+  const dialog = panel(page);
+  const announcement = dialog.locator('summary').filter({ hasText: announcements[0].title });
+  await announcement.click();
+  await dialog.getByText(announcements[0].body, { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Read — ' + announcements[0].title }).waitFor();
+  await dialog.getByRole('button', { name: 'Mark all as read' }).click();
+  await second.getByRole('button', { name: 'Notifications', exact: true }).waitFor();
+  await gear(page).click();
+  await dialog.getByText('Enabled', { exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Disable Web Push' }).click();
+  await dialog.getByText('Web Push disabled.', { exact: true }).waitFor();
+  assert.equal(push.active, false);
+  await gear(page).click();
+  await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
+
+  await dialog.locator('summary').filter({ hasText: announcements[1].title }).click();
+  await dialog.getByRole('link', { name: 'Open calendar event' }).click();
+  const eventModal = page.locator('.modal-overlay').filter({ hasText: cloudEvents[1].title_te });
+  await eventModal.waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('eventDay'), '2027-01-05');
+  assert.equal(await page.getByLabel('Select month').inputValue(), '12');
+  await eventModal.getByRole('button', { name: 'Remind Me', exact: true }).click();
+  assert.equal(await page.evaluate(key => Object.hasOwn(JSON.parse(localStorage.getItem(key)), 'fixture-future'), reminderKey), true);
+  await page.locator('button[aria-label="ఈ వివరాలను మూసివేయండి"]').click();
+
+  await bell(page).click();
+  await dialog.getByRole('button', { name: 'Clear history', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Clear history now' }).click();
+  await dialog.getByText('No notifications in your history.').waitFor();
+  await dialog.getByRole('tab', { name: 'My reminders' }).click();
+  await dialog.getByRole('link', { name: 'January procession' }).waitFor();
+  assert.equal(push.active, false);
+
+  // A newly received local reminder remains visible after clearing earlier entries.
+  await page.evaluate(() => {
+    localStorage.setItem('tirumala_notification_entry:fixture-after-clear', JSON.stringify({
+      id: 'fixture-after-clear', kind: 'reminder', title: 'Reminder delivered earlier',
+      body: 'Fixture reminder history.', timestamp: Date.now(),
+    }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'tirumala_notification_entry:fixture-after-clear' }));
+  });
+  await dialog.getByRole('button', { name: 'Cancel reminder for January procession' }).click();
+  await dialog.getByText('No upcoming reminders.').waitFor();
+  await dialog.getByRole('tab', { name: /^History/ }).click();
+  await dialog.getByText('Reminder delivered earlier', { exact: true }).waitFor();
+  push.failFeed = true;
+  await dialog.getByRole('button', { name: 'Refresh history' }).click();
+  await dialog.getByRole('alert').filter({ hasText: 'Could not load announcements' }).waitFor();
+  await dialog.getByText('Reminder delivered earlier', { exact: true }).waitFor();
+  push.failFeed = false;
+  await page.reload();
+  await bell(page).click();
+  await panel(page).getByText('Reminder delivered earlier', { exact: true }).waitFor();
+  assert.equal(await panel(page).getByText(announcements[0].title, { exact: true }).count(), 0);
+  await context.close();
+  console.log('PASS consent, status, language independence, read sync, event links, reminder cancellation, clear isolation and recovery');
+
+  const legacy = await contextFor({ permission: 'granted', legacy: true });
+  const legacyPage = await visit(legacy.context);
+  await bell(legacyPage).click();
+  await gear(legacyPage).click();
+  await panel(legacyPage).getByText('Legacy subscription', { exact: true }).waitFor();
+  assert.equal((await calls(legacyPage)).length, 0);
+  await panel(legacyPage).getByRole('button', { name: 'Renew subscription' }).click();
+  await panel(legacyPage).getByText('Web Push enabled.', { exact: true }).waitFor();
+  assert.deepEqual((await calls(legacyPage)).filter(([kind]) => ['unsubscribe', 'subscribe'].includes(kind)),
+    [['unsubscribe', legacyEndpoint], ['subscribe', true]]);
+  await gear(legacyPage).click();
+  await panel(legacyPage).getByText(announcements[0].title, { exact: true }).waitFor();
+  await panel(legacyPage).getByRole('button', { name: 'Clear history', exact: true }).click();
+  await panel(legacyPage).getByRole('button', { name: 'Clear history now' }).click();
+  assert.equal(legacy.push.active, true);
+  assert.equal(legacy.push.calls.includes('change_owned_push_subscription'), false);
+  await legacy.context.close();
+  console.log('PASS legacy renewal requires explicit action and registers a new ownership-bound subscription');
+} finally {
+  await browser?.close();
+  await new Promise(done => server.close(done));
+}

@@ -211,7 +211,7 @@ export default function EventDetailModal({
             <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 {/* REMIND ME BUTTON */}
-                <RemindMeButton event={event} lang={lang} />
+                <RemindMeButton event={event} />
 
                 {/* GOOGLE CALENDAR BUTTON */}
                 <button

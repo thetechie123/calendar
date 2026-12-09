@@ -143,7 +143,7 @@ try {
   const page = await context.newPage();
   await page.clock.install();
   const authenticator = page.getByRole("heading", { name: "Administrator authenticator" });
-  const alerts = page.getByRole("button", { name: "Push Alerts", exact: true });
+  const alerts = page.getByRole("button", { name: "Manage notifications", exact: true });
   const inbox = page.getByRole("button", { name: /Devotee Inbox/ }).last();
   async function passwordLogin() {
     await page.locator('button[title="Admin Login"]').click();

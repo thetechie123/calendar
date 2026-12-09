@@ -9,6 +9,7 @@ import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
 import { isRetiredEvent } from './src/utils/retiredEvents.js';
+import { eventNotificationPath } from './src/utils/eventNotifications.js';
 
 export const ELIGIBLE_TEMPLES = ["tirumala-main"];
 
@@ -194,7 +195,7 @@ export async function processEventNotifications(overrideNowDate = null) {
   // Query database strictly for active, eligible events of eligible temples on/near current date
   const { data: events, error: fetchErr } = await supabase
     .from("events")
-    .select("id, title, title_te, temple_id, start_date, start_time, notification_eligible, is_cancelled, vahanam")
+    .select("id, title, temple_id, start_date, start_time, notification_eligible, is_cancelled, vahanam")
     .in("temple_id", ELIGIBLE_TEMPLES)
     .eq("notification_eligible", true)
     .eq("start_date", nowIST.dateStr);
@@ -225,28 +226,23 @@ export async function processEventNotifications(overrideNowDate = null) {
 
     dueEventsCount++;
 
-    const isTirumala = ev.temple_id === "tirumala-main";
-    const templeNameEn = isTirumala ? "Tirumala Temple" : "Sri Padmavathi Ammavari Temple, Tiruchanur";
-
-    const titleEn = isTirumala ? "🛕 Tirumala Event Reminder" : "🌺 Tiruchanur Event Reminder";
-    const titleTe = isTirumala ? "తిరుమల శ్రీవారి ఉత్సవ సమాచారం" : "తిరుచానూరు అమ్మవారి ఉత్సవ సమాచారం";
-
-    let bodyEn = "";
+    let body;
     if (ev.start_time) {
       const formattedTime = formatTime12Hr(ev.start_time);
-      bodyEn = `"${ev.title}" begins in 30 minutes at ${formattedTime}.`;
+      body = `"${ev.title}" begins in 30 minutes at ${formattedTime} IST.`;
     } else {
-      bodyEn = `Today's event at ${templeNameEn}: "${ev.title}".`;
+      body = `Today's event at Tirumala Temple: "${ev.title}".`;
     }
 
     const payload = {
-      title: ev.title_te ? `${titleEn} | ${titleTe}` : titleEn,
-      body: bodyEn,
+      title: "🛕 Tirumala Event Reminder",
+      body,
       icon: "/logo-64.png",
       badge: "/logo-64.png",
-      url: "https://thetirumalaverse.in/",
+      url: new URL(eventNotificationPath(String(ev.id), ev.start_date) || "/", "https://thetirumalaverse.in").href,
       tag: `event-${ev.id}`,
       type: "event_reminder",
+      event: { id: String(ev.id), date: ev.start_date },
     };
 
     console.log(

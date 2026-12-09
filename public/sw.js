@@ -1,4 +1,5 @@
 const CACHE_NAME = 'tirumala-utsavam-v9';
+const PUSH_HISTORY_CACHE = 'tirumala-push-history-v1';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',
@@ -22,7 +23,7 @@ self.addEventListener('activate', (event) => {
     caches.keys().then((cacheNames) => {
       return Promise.all(
         cacheNames.map((cache) => {
-          if (cache !== CACHE_NAME) {
+          if (cache !== CACHE_NAME && cache !== PUSH_HISTORY_CACHE) {
             return caches.delete(cache);
           }
         })
@@ -95,6 +96,23 @@ self.addEventListener('fetch', (event) => {
 // WEB PUSH NOTIFICATION LISTENERS
 // ============================================================
 
+async function recordEventPush(payload) {
+  const event = payload.event;
+  if (payload.type !== 'event_reminder' || typeof event?.id !== 'string' ||
+    !event.id || typeof event.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(event.date)) return;
+  const id = 'event:' + event.date + ':' + event.id;
+  const entry = {
+    id, kind: 'event', eventId: event.id, eventDate: event.date,
+    title: payload.title, body: payload.body, timestamp: Date.now(),
+  };
+  const cache = await caches.open(PUSH_HISTORY_CACHE);
+  const key = new URL('/.notification-history/' + encodeURIComponent(id), self.location.origin).href;
+  if (await cache.match(key)) return;
+  await cache.put(key, new Response(JSON.stringify(entry), { headers: { 'Content-Type': 'application/json' } }));
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  windows.forEach(client => client.postMessage({ type: 'notification-history-changed' }));
+}
+
 self.addEventListener('push', (event) => {
   if (!event.data) return;
 
@@ -124,7 +142,10 @@ self.addEventListener('push', (event) => {
       renotify: true
     };
 
-    event.waitUntil(self.registration.showNotification(title, options));
+    event.waitUntil(Promise.all([
+      self.registration.showNotification(title, options),
+      recordEventPush({ ...payload, title, body: options.body }).catch(() => {}),
+    ]));
   } catch (err) {
     console.error('Error processing Web Push payload in Service Worker:', err);
   }

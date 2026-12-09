@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { isRetiredEvent } from '../utils/retiredEvents.js';
-import { getReminderStart, getReminderTime } from '../utils/eventNotifications.js';
+import { eventNotificationPath, getReminderStart, getReminderTime } from '../utils/eventNotifications.js';
+import { recordNotification } from '../utils/notificationHistory.js';
+import { toast } from '../utils/toast.js';
 
 const STORAGE_KEY = 'tirumala_verse_reminders';
 const REMINDERS_CHANGED = 'tirumala-reminders-changed';
@@ -41,13 +43,22 @@ async function requestNotificationPermission() {
   if (typeof Notification === 'undefined') return false;
   if (Notification.permission === 'granted') return true;
   if (Notification.permission === 'denied') return false;
-  return await Notification.requestPermission() === 'granted';
+  try {
+    return await Notification.requestPermission() === 'granted';
+  } catch {
+    return false;
+  }
 }
 
-function fireNotification({ title, body }) {
+function fireNotification({ title, body, eventId, eventDate }) {
   if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
   try {
-    new Notification('🛕 Reminder: ' + title, { body, icon: '/favicon.ico', badge: '/favicon.ico' });
+    const notification = new Notification('🛕 Reminder: ' + title, { body, icon: '/favicon.ico', badge: '/favicon.ico' });
+    const path = eventNotificationPath(eventId, eventDate);
+    if (path) notification.onclick = () => {
+      window.focus();
+      window.location.assign(path);
+    };
   } catch {
     // Some browsers disable the Notification constructor.
   }
@@ -71,14 +82,25 @@ export function useEventReminderScheduler(events, enabled) {
         const reminders = loadReminders();
         const pending = reminders[id];
         if (!pending || pending.remindAt !== reminder.remindAt) return;
-        const start = getReminderStart(byId.get(id));
+        const event = byId.get(id);
+        const start = getReminderStart(event);
         if (start != null && pending.remindAt < start && Date.now() < pending.remindAt) {
           arm(id, pending);
           return;
         }
         delete reminders[id];
         if (saveReminders(reminders) && start != null && Date.now() < start && pending.remindAt < start) {
-          fireNotification(pending);
+          const entry = {
+            id: `reminder:${id}:${pending.remindAt}`,
+            kind: 'reminder',
+            title: event.title,
+            body: 'Your scheduled reminder for this event.',
+            eventId: id,
+            eventDate: event.startDate ?? event.start_date,
+            timestamp: Date.now(),
+          };
+          recordNotification(entry);
+          fireNotification(entry);
         }
       }, Math.min(delay, MAX_TIMER_DELAY)));
     }
@@ -116,12 +138,38 @@ export function useEventReminderScheduler(events, enabled) {
   }, [events, enabled]);
 }
 
-export default function useRemindMe(event, lang = 'en') {
-  const eventId = event?.id;
-  const [isReminded, setIsReminded] = useState(() => Boolean(eventId && loadReminders()[eventId]));
+export function cancelEventReminder(id) {
+  const reminders = loadReminders();
+  if (!Object.hasOwn(reminders, id)) return true;
+  delete reminders[id];
+  return saveReminders(reminders);
+}
+
+export function useUpcomingReminders(events) {
+  const [reminders, setReminders] = useState(loadReminders);
+  useEffect(() => observeReminders(() => setReminders(loadReminders())), []);
+  const byId = new Map(events.map(event => [String(event.id), event]));
+  const now = Date.now();
+  return Object.entries(reminders).flatMap(([id, reminder]) => {
+    if (!Number.isFinite(reminder?.remindAt) || reminder.remindAt < now || isRetiredEvent({ id })) return [];
+    const event = byId.get(id);
+    const start = event ? getReminderStart(event, now) : reminder.startsAt;
+    if (event && (start == null || reminder.remindAt >= start)) return [];
+    return [{
+      id,
+      remindAt: reminder.remindAt,
+      title: event?.title || 'Calendar event',
+      eventDate: event?.startDate ?? event?.start_date ?? reminder.eventDate,
+    }];
+  }).sort((a, b) => a.remindAt - b.remindAt);
+}
+
+export default function useRemindMe(event) {
+  const eventId = event?.id != null ? String(event.id) : null;
+  const [isReminded, setIsReminded] = useState(() => Boolean(eventId && Object.hasOwn(loadReminders(), eventId)));
 
   useEffect(() => {
-    const refresh = () => setIsReminded(Boolean(eventId && loadReminders()[eventId]));
+    const refresh = () => setIsReminded(Boolean(eventId && Object.hasOwn(loadReminders(), eventId)));
     const unobserve = observeReminders(refresh);
     refresh();
     return unobserve;
@@ -130,26 +178,27 @@ export default function useRemindMe(event, lang = 'en') {
   async function toggleReminder() {
     if (!eventId) return;
     const reminders = loadReminders();
-    if (reminders[eventId]) {
-      delete reminders[eventId];
-      saveReminders(reminders);
+    if (Object.hasOwn(reminders, eventId)) {
+      if (!cancelEventReminder(eventId)) toast.error('Could not cancel the reminder.');
       return;
     }
 
-    if (getReminderStart(event) == null || !await requestNotificationPermission()) return;
+    if (getReminderStart(event) == null) return;
+    const permissionGranted = await requestNotificationPermission();
     const now = Date.now();
     const start = getReminderStart(event, now);
     const remindAt = start == null ? null : getReminderTime(start, now);
     if (remindAt == null) return;
 
     const current = loadReminders();
-    current[eventId] = {
-      title: lang === 'te' ? (event.titleTe || event.title) : event.title,
-      body: '📅 ' + (event.startDate ?? event.start_date) + ' (IST)',
+    const reminder = {
+      title: event.title,
+      eventDate: event.startDate ?? event.start_date,
       remindAt,
       startsAt: start
     };
-    saveReminders(current);
+    if (!saveReminders({ ...current, [eventId]: reminder })) toast.error('Could not save the reminder.');
+    else if (!permissionGranted) toast.info('Reminder saved. It will appear in History while this site is open.');
   }
 
   return { isReminded, toggleReminder, canRemind: getReminderStart(event) != null };

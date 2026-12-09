@@ -15,7 +15,9 @@
     "sync-events": "node --env-file=.telegram.env syncEventsToCloud.mjs",
     "test:telegram": "node tests/telegramTokenParser.test.mjs",
     "test:notifications:browser": "node tests/release11Notifications.browser.mjs",
-    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs"
+    "test:notification-center:browser": "node tests/notificationCenter.browser.mjs",
+    "test:security": "node tests/security-migrations.test.mjs",
+    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs tests/notificationCenter.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.3",
@@ -30,6 +32,7 @@
     "web-push": "^3.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@tailwindcss/vite": "^4.3.3",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",

@@ -5,8 +5,13 @@ import useTheme from "./hooks/useTheme";
 import useLocalStorage from "./hooks/usePersistentState";
 import useCurrentIST from "./hooks/useCurrentIST";
 import { projectVaikunthaDay } from "./utils/calendarMonthUtils";
-import { useEventReminderScheduler } from "./hooks/useRemindMe";
-import { findDailyAlertEvent } from "./utils/eventNotifications";
+import { cancelEventReminder, useEventReminderScheduler, useUpcomingReminders } from "./hooks/useRemindMe";
+import { eventNotificationPath, findDailyAlertEvent, isCalendarDate } from "./utils/eventNotifications";
+import useNotificationHistory from './hooks/useNotificationHistory';
+import useNotificationSettings from './hooks/useNotificationSettings';
+import NotificationCenter, { NotificationOptIn } from './components/layout/NotificationCenter';
+import { recordNotification } from './utils/notificationHistory.js';
+import { toast } from './utils/toast.js';
 import { STORAGE_KEYS } from "./config/storageKeys";
 import { APP_CONFIG } from "./config/appConfig";
 import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
@@ -291,14 +296,11 @@ export default function App() {
     saveStoredFeedback(feedbackList);
   }, [feedbackList]);
 
-  // Existing opt-in for the daily alert
-  const [notificationsEnabled] = useState(() => {
-    try {
-      return localStorage.getItem('tirumala_notifications_enabled') === 'true';
-    } catch {
-      return false;
-    }
-  });
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const desktopBellRef = useRef(null);
+  const triggerRef = useRef(null);
+  const notificationHistory = useNotificationHistory(notificationOpen);
+  const notificationSettings = useNotificationSettings(notificationOpen);
 
   // TTD YouTube Live Stream State (Default to Official SVBC/TTD Live Link)
   const DEFAULT_TTD_LIVE_URL = 'https://www.youtube.com/live/Z6nHz5CU10I?si=s15-FIsreA6ltSQl';
@@ -505,30 +507,57 @@ export default function App() {
   const latestSelectedEvent = selectedEventModal && safeEventsList.find(event => event.id === selectedEventModal.id);
 
   useEventReminderScheduler(safeEventsList, eventsCloudReady);
+  const upcomingReminders = useUpcomingReminders(safeEventsList);
+  const dailyAlert = eventsCloudReady ? findDailyAlertEvent(safeEventsList) : null;
+  const notificationDay = new URLSearchParams(window.location.search).get('eventDay');
+  const calendarFocusDate = isCalendarDate(notificationDay) ? notificationDay : null;
+
+  const dismissNotifications = () => {
+    setNotificationOpen(false);
+    const trigger = triggerRef.current?.getBoundingClientRect().width ? triggerRef.current :
+      [...document.querySelectorAll('[data-notification-bell]')].find(button => button.getBoundingClientRect().width);
+    trigger?.focus();
+  };
+
+  const openNotificationEvent = (entry, path) => {
+    setNotificationOpen(false);
+    const event = safeEventsList.find(item => String(item.id) === (entry.eventId ?? entry.id));
+    setSelectedTemple('all');
+    handleNavigatePath(path);
+    if (event) setSelectedEventModal(projectVaikunthaDay(event, entry.eventDate));
+    else toast.info('The event is no longer available.');
+  };
 
   useEffect(() => {
-    if (!eventsCloudReady || !notificationsEnabled || !('serviceWorker' in navigator)
+    if (!dailyAlert) return;
+    const entry = {
+      id: `daily:${todayStr}`, kind: 'daily', title: dailyAlert.title,
+      body: 'Taking place today at Tirumala Temple.',
+      eventId: String(dailyAlert.id), eventDate: todayStr, timestamp: Date.now(),
+    };
+    recordNotification(entry);
+
+    if (!notificationSettings.dailyEnabled || !('serviceWorker' in navigator)
       || !('Notification' in window) || Notification.permission !== 'granted') return;
 
     let cancelled = false;
     const showTodayNotification = async () => {
       if (localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
       const registration = await navigator.serviceWorker.ready;
-      const event = findDailyAlertEvent(safeEventsList);
-      if (cancelled || !event || localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
+      if (cancelled || localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
 
       await registration.showNotification('🌸 Today Tirumala Utsavam Alert!', {
-        body: event.title + ' is taking place today at Tirumala Tirupati temples! Tap to view details.',
+        body: dailyAlert.title + ' is taking place today at Tirumala Temple. Tap to view details.',
         icon: '/logo-64.png',
         badge: '/logo-64.png',
-        data: { url: 'https://thetirumalaverse.in/' },
+        data: { url: new URL(eventNotificationPath(entry.eventId, todayStr), 'https://thetirumalaverse.in').href },
         tag: 'tirumala-daily-' + todayStr
       });
       localStorage.setItem('tirumala_last_notified_date', todayStr);
     };
     showTodayNotification().catch(error => console.warn('Could not show daily Utsavam notification:', error));
     return () => { cancelled = true; };
-  }, [eventsCloudReady, notificationsEnabled, safeEventsList, todayStr]);
+  }, [dailyAlert, notificationSettings.dailyEnabled, todayStr]);
 
   // Feedback Handlers
   const handleAddFeedback = (newFeedback) => {
@@ -614,10 +643,24 @@ export default function App() {
         onOpenLogoModal={() => setIsLogoModalOpen(true)}
         ttdLiveUrl={ttdLiveUrl}
         onOpenLiveStream={() => setIsLiveStreamModalOpen(true)}
+        notificationBell={{
+          unreadCount: notificationHistory.unreadCount,
+          open: notificationOpen,
+          desktopRef: desktopBellRef,
+          onOpen: trigger => { triggerRef.current = trigger; setNotificationOpen(true); },
+        }}
       />
+      {notificationOpen && (
+        <NotificationCenter history={notificationHistory} settings={notificationSettings}
+          reminders={upcomingReminders} desktopBellRef={desktopBellRef}
+          onDismiss={dismissNotifications} onEvent={openNotificationEvent}
+          onCancelReminder={cancelEventReminder}
+        />
+      )}
 
       {/* Main Content Area */}
       <main className="flex-grow container py-4">
+        <NotificationOptIn settings={notificationSettings} />
         <Suspense
           fallback={
             <div className="min-h-[300px] flex items-center justify-center">
@@ -641,6 +684,7 @@ export default function App() {
                 onDeleteEvent={handleDeleteEvent}
                 onOpenAddEvent={handleOpenAddEventModal}
                 onNavigate={handleNavigatePath}
+                focusDate={calendarFocusDate}
               />
             </div>
           )}

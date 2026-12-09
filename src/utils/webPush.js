@@ -1,86 +1,59 @@
-import { toast } from "./toast";
 import { disablePushSubscription, savePushSubscription } from "./ownedPushSubscription.js";
 import { forgetPushOwner, getOrCreatePushOwner, getPushOwner } from "./pushOwnershipStore.js";
 
 const owners = { get: getPushOwner, getOrCreate: getOrCreatePushOwner, forget: forgetPushOwner };
-
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY?.trim();
 
-export const ELIGIBLE_NOTIFICATION_TEMPLES = ["tirumala-main"];
-
-export function validateNotificationTemples(templeIds) {
-  if (!Array.isArray(templeIds)) return [...ELIGIBLE_NOTIFICATION_TEMPLES];
-  const filtered = ELIGIBLE_NOTIFICATION_TEMPLES.filter((id) => templeIds.includes(id));
-  return filtered.length > 0 ? filtered : [...ELIGIBLE_NOTIFICATION_TEMPLES];
+function supportsPush() {
+  return typeof window !== 'undefined' && 'serviceWorker' in navigator &&
+    'PushManager' in window && 'Notification' in window;
 }
 
-function urlBase64ToUint8Array(base64String) {
-  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
-  const base64 = (base64String + padding)
-    .replace(/-/g, "+")
-    .replace(/_/g, "/");
-
-  const rawData = window.atob(base64);
-  const outputArray = new Uint8Array(rawData.length);
-
-  for (let i = 0; i < rawData.length; ++i) {
-    outputArray[i] = rawData.charCodeAt(i);
-  }
-  return outputArray;
+function applicationServerKey() {
+  const padded = VAPID_PUBLIC_KEY.padEnd(Math.ceil(VAPID_PUBLIC_KEY.length / 4) * 4, '=');
+  return Uint8Array.from(window.atob(padded.replace(/-/g, '+').replace(/_/g, '/')), char => char.charCodeAt(0));
 }
 
-export async function isPushSupported() {
-  return (
-    typeof window !== "undefined" &&
-    "serviceWorker" in navigator &&
-    "PushManager" in window &&
-    "Notification" in window
-  );
-}
+export async function getWebPushStatus(client) {
+  if (!supportsPush()) return { permission: 'unavailable', subscription: 'unsupported' };
+  const permission = Notification.permission;
+  const registration = await navigator.serviceWorker.getRegistration();
+  const subscription = await registration?.pushManager.getSubscription();
+  if (!subscription) return {
+    permission, subscription: 'disabled', canEnable: Boolean(VAPID_PUBLIC_KEY),
+  };
 
-export async function getExistingPushSubscription() {
-  if (!(await isPushSupported())) return null;
+  const owner = await owners.get(subscription.endpoint);
+  if (!owner) return { permission, subscription: 'legacy', canEnable: Boolean(VAPID_PUBLIC_KEY) };
 
-  try {
-    const registration = await navigator.serviceWorker.ready;
-    return await registration.pushManager.getSubscription();
-  } catch (error) {
-    console.warn("Could not check existing push subscription:", error);
-    return null;
-  }
-}
-
-export async function subscribeToWebPush(supabaseClient, selectedTemples, lang = "en") {
-  if (!(await isPushSupported()) || !VAPID_PUBLIC_KEY || !supabaseClient) {
-    throw new Error("Push notifications are unavailable in this browser.");
-  }
-
-  const permission = await Notification.requestPermission();
-  if (permission !== "granted") throw new Error("Allow notifications in your browser settings.");
-
-  let registration = await navigator.serviceWorker.getRegistration();
-  if (!registration) await navigator.serviceWorker.register("/sw.js");
-  registration = await navigator.serviceWorker.ready;
-
-  const subscription = await savePushSubscription({
-    client: supabaseClient,
-    manager: registration.pushManager,
-    owners,
-    applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY),
-    temples: validateNotificationTemples(selectedTemples),
+  const { data, error } = await client.rpc('get_owned_push_subscription', {
+    p_endpoint: subscription.endpoint, p_owner_token: owner,
   });
-  toast.success(lang === "te" ? "నోటిఫికేషన్ ప్రాధాన్యతలు సేవ్ అయ్యాయి." : "Notification preferences saved.");
-  return subscription;
+  return {
+    permission,
+    subscription: error ? 'unknown' : data?.active ? 'enabled' : 'inactive',
+    canEnable: Boolean(VAPID_PUBLIC_KEY),
+  };
 }
 
-export async function unsubscribeFromWebPush(supabaseClient, lang = "en") {
-  if (!(await isPushSupported()) || !supabaseClient) {
-    throw new Error("Push notifications are unavailable in this browser.");
-  }
+export async function subscribeToWebPush(client) {
+  if (!supportsPush() || !VAPID_PUBLIC_KEY) throw new Error('Web Push is unavailable on this browser.');
+  // Call from the Enable or Renew button handler before any other asynchronous work.
+  let permission = Notification.permission;
+  if (permission === 'default') permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Allow notifications in your browser settings to enable Web Push.');
 
   const registration = await navigator.serviceWorker.getRegistration();
-  if (registration) {
-    await disablePushSubscription({ client: supabaseClient, manager: registration.pushManager, owners });
-  }
-  toast.info(lang === "te" ? "నోటిఫికేషన్లు నిలిపివేయబడ్డాయి." : "Push notifications disabled.");
+  if (!registration) await navigator.serviceWorker.register('/sw.js');
+  const ready = await navigator.serviceWorker.ready;
+  return savePushSubscription({
+    client, manager: ready.pushManager, owners,
+    applicationServerKey: applicationServerKey(), temples: ['tirumala-main'],
+  });
+}
+
+export async function unsubscribeFromWebPush(client) {
+  if (!supportsPush()) throw new Error('Web Push is unavailable on this browser.');
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (registration) await disablePushSubscription({ client, manager: registration.pushManager, owners });
 }

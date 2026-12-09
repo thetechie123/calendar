@@ -142,6 +142,10 @@ try {
     await page.clock.fastForward(3_600_010);
     await until(async () => (await sent(page)).some(message => message.title.includes(event.title)), 'Future reminder was not delivered');
     assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
+    const history = await page.evaluate(() => Object.entries(localStorage)
+      .filter(([storageKey]) => storageKey.startsWith('tirumala_notification_entry:reminder:'))
+      .map(([, entry]) => JSON.parse(entry)));
+    assert(history.some(entry => entry.eventId === event.id && entry.title === event.title));
     assert(!Object.hasOwn(await saved(page), event.id));
     await page.clock.fastForward(30_000);
     assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
@@ -161,7 +165,7 @@ try {
   await until(async () => (await sent(dateOnlyCheck.page)).some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)), 'Date-only festival daily alert was not delivered');
   await remind(dateOnlyCheck.page).click();
   assert.equal((await saved(dateOnlyCheck.page))[dateOnly.id].remindAt, at('2026-12-04', '05:00:00'));
-  await remind(dateOnlyCheck.page).click();
+  await dateOnlyCheck.page.getByRole('button', { name: 'Cancel Reminder', exact: true }).filter({ visible: true }).last().click();
   await dateOnlyCheck.page.clock.fastForward(3_600_010);
   assert(!(await sent(dateOnlyCheck.page)).some(message => message.channel === 'reminder'));
   await dateOnlyCheck.context.close();

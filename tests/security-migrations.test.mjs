@@ -267,6 +267,37 @@ try {
   assert.equal(await value("SELECT has_function_privilege('anon','public.claim_admin_notification(uuid)','EXECUTE')"), false);
   assert.equal(await value("SELECT has_table_privilege('authenticated','public.push_subscriptions','SELECT')"), false);
   console.log("PASS combined bootstrap and corrections, managed defaults, push upgrade, MFA enforcement and rollback, Storage, and worker continuity");
+
+  await db.exec("RESET ROLE");
+  await apply(staging, "public_notifications.sql");
+  await db.exec(`
+    INSERT INTO public.public_notifications(title,body,published_at) VALUES
+      ('private draft','Draft text',NULL), ('future','Future text',now() + interval '1 day');
+  `);
+  const publish = "SELECT public.publish_public_notification('Pilgrim update','Public text',NULL,NULL)";
+  await become("anon", null, "aal1");
+  assert.equal(await value("SELECT count(id) FROM public.public_notifications"), 0);
+  await assert.rejects(db.query(publish), {code:"42501"});
+  await assert.rejects(db.query("INSERT INTO public.public_notifications(title,body) VALUES ('bad','bad')"), {code:"42501"});
+  await assert.rejects(db.query("UPDATE public.public_notifications SET title='bad'"), {code:"42501"});
+  await assert.rejects(db.query("DELETE FROM public.public_notifications"), {code:"42501"});
+  await assert.rejects(db.query("SELECT id FROM public.admin_custom_notifications"), {code:"42501"});
+  await assert.rejects(db.query("SELECT id FROM public.notification_dispatch_logs"), {code:"42501"});
+  await become("authenticated", other, "aal2");
+  await assert.rejects(db.query(publish), {code:"42501"});
+  await become("authenticated", admin, "aal1");
+  await assert.rejects(db.query(publish), {code:"42501"});
+  await become("authenticated", admin, "aal2");
+  await assert.rejects(db.query("INSERT INTO public.public_notifications(title,body) VALUES ('bad','bad')"), {code:"42501"});
+  await assert.rejects(db.query("SELECT public.publish_public_notification('title','body','id',NULL)"), {code:"23514"});
+  const published = await value(publish);
+  assert.equal(await value("SELECT count(id) FROM public.public_notifications"), 1);
+  await become("anon", null, "aal1");
+  assert.deepEqual((await db.query("SELECT id,title FROM public.public_notifications")).rows,
+    [{ id: published, title: 'Pilgrim update' }]);
+  await become("service_role", null, "aal1");
+  await assert.rejects(db.query(publish), {code:"42501"});
+  console.log("PASS published-only announcement visibility, verified administrator publication, and private outbox isolation");
 } finally {
   await db.close();
 }
