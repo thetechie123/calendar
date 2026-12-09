@@ -11,6 +11,7 @@ import useNotificationHistory from './hooks/useNotificationHistory';
 import useNotificationSettings from './hooks/useNotificationSettings';
 import NotificationCenter, { NotificationOptIn } from './components/layout/NotificationCenter';
 import { recordNotification } from './utils/notificationHistory.js';
+import { getNotificationEventTitle } from './utils/notificationCopy.js';
 import { toast } from './utils/toast.js';
 import { STORAGE_KEYS } from "./config/storageKeys";
 import { APP_CONFIG } from "./config/appConfig";
@@ -509,6 +510,7 @@ export default function App() {
   useEventReminderScheduler(safeEventsList, eventsCloudReady);
   const upcomingReminders = useUpcomingReminders(safeEventsList);
   const dailyAlert = eventsCloudReady ? findDailyAlertEvent(safeEventsList) : null;
+  const nativeDailyDate = useRef(null);
   const notificationDay = new URLSearchParams(window.location.search).get('eventDay');
   const calendarFocusDate = isCalendarDate(notificationDay) ? notificationDay : null;
 
@@ -531,7 +533,7 @@ export default function App() {
   useEffect(() => {
     if (!dailyAlert) return;
     const entry = {
-      id: `daily:${todayStr}`, kind: 'daily', title: dailyAlert.title,
+      id: `daily:${todayStr}`, kind: 'daily', title: getNotificationEventTitle(dailyAlert),
       body: 'Taking place today at Tirumala Temple.',
       eventId: String(dailyAlert.id), eventDate: todayStr, timestamp: Date.now(),
     };
@@ -541,19 +543,36 @@ export default function App() {
       || !('Notification' in window) || Notification.permission !== 'granted') return;
 
     let cancelled = false;
+    const alreadyShown = () => {
+      if (nativeDailyDate.current === todayStr) return true;
+      try {
+        return localStorage.getItem('tirumala_last_notified_date') === todayStr;
+      } catch {
+        return false;
+      }
+    };
     const showTodayNotification = async () => {
-      if (localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
+      if (alreadyShown()) return;
       const registration = await navigator.serviceWorker.ready;
-      if (cancelled || localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
-
-      await registration.showNotification('🌸 Today Tirumala Utsavam Alert!', {
-        body: dailyAlert.title + ' is taking place today at Tirumala Temple. Tap to view details.',
-        icon: '/logo-64.png',
-        badge: '/logo-64.png',
-        data: { url: new URL(eventNotificationPath(entry.eventId, todayStr), 'https://thetirumalaverse.in').href },
-        tag: 'tirumala-daily-' + todayStr
-      });
-      localStorage.setItem('tirumala_last_notified_date', todayStr);
+      if (cancelled || alreadyShown()) return;
+      nativeDailyDate.current = todayStr;
+      try {
+        await registration.showNotification('🌸 Today Tirumala Utsavam Alert!', {
+          body: entry.title + ' is taking place today at Tirumala Temple. Tap to view details.',
+          icon: '/logo-64.png',
+          badge: '/logo-64.png',
+          data: { url: new URL(eventNotificationPath(entry.eventId, todayStr), 'https://thetirumalaverse.in').href },
+          tag: 'tirumala-daily-' + todayStr,
+        });
+      } catch (error) {
+        if (nativeDailyDate.current === todayStr) nativeDailyDate.current = null;
+        throw error;
+      }
+      try {
+        localStorage.setItem('tirumala_last_notified_date', todayStr);
+      } catch {
+        // The in-memory date still prevents repeat displays in this tab.
+      }
     };
     showTodayNotification().catch(error => console.warn('Could not show daily Utsavam notification:', error));
     return () => { cancelled = true; };

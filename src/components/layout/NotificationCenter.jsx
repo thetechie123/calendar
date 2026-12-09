@@ -5,8 +5,8 @@ import { isModifiedClick } from '../../utils/navigation.js';
 import './notification-center.css';
 
 const labels = {
-  announcement: 'Announcement', daily: 'Tirumala daily alert',
-  event: 'Tirumala event alert', reminder: 'Reminder',
+  announcement: 'Announcement', daily: 'In-app daily alert',
+  event: 'Tirumala event alert', reminder: 'In-app reminder',
 };
 const permissionLabels = {
   checking: 'Checking…', default: 'Not yet requested', granted: 'Allowed',

@@ -10,6 +10,7 @@ import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
 import { isRetiredEvent } from './src/utils/retiredEvents.js';
 import { eventNotificationPath } from './src/utils/eventNotifications.js';
+import { getNotificationEventTitle } from './src/utils/notificationCopy.js';
 
 export const ELIGIBLE_TEMPLES = ["tirumala-main"];
 
@@ -171,6 +172,24 @@ export function formatTime12Hr(timeStr) {
   return `${h}:${m} ${ampm}`;
 }
 
+export function buildEventNotificationPayload(event) {
+  const title = getNotificationEventTitle(event);
+  const body = event.start_time
+    ? `"${title}" begins in 30 minutes at ${formatTime12Hr(event.start_time)} IST.`
+    : `Today's event at Tirumala Temple: "${title}".`;
+  const eventId = String(event.id);
+  return {
+    title: "🛕 Tirumala Event Reminder",
+    body,
+    icon: "/logo-64.png",
+    badge: "/logo-64.png",
+    url: new URL(eventNotificationPath(eventId, event.start_date) || "/", "https://thetirumalaverse.in").href,
+    tag: `event-${eventId}`,
+    type: "event_reminder",
+    event: { id: eventId, date: event.start_date },
+  };
+}
+
 /**
  * Main Single-Run Event Notification Dispatch Process
  */
@@ -226,24 +245,7 @@ export async function processEventNotifications(overrideNowDate = null) {
 
     dueEventsCount++;
 
-    let body;
-    if (ev.start_time) {
-      const formattedTime = formatTime12Hr(ev.start_time);
-      body = `"${ev.title}" begins in 30 minutes at ${formattedTime} IST.`;
-    } else {
-      body = `Today's event at Tirumala Temple: "${ev.title}".`;
-    }
-
-    const payload = {
-      title: "🛕 Tirumala Event Reminder",
-      body,
-      icon: "/logo-64.png",
-      badge: "/logo-64.png",
-      url: new URL(eventNotificationPath(String(ev.id), ev.start_date) || "/", "https://thetirumalaverse.in").href,
-      tag: `event-${ev.id}`,
-      type: "event_reminder",
-      event: { id: String(ev.id), date: ev.start_date },
-    };
+    const payload = buildEventNotificationPayload(ev);
 
     console.log(
       `[DISPATCHING] Event ${ev.id} (${ev.temple_id}): "${ev.title}" | Type: ${evalResult.notificationType} | Key: ${evalResult.entityId}`

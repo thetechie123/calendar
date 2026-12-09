@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { supabase } from "../../utils/supabaseClient";
 import { toast } from "../../utils/toast";
+import { canUseEnglishAnnouncementCopy } from "../../utils/notificationCopy.js";
 import AdminAnnouncementForm from './AdminAnnouncementForm';
 
 export default function AdminNotificationManager({ themeMode = "dark", events }) {
@@ -35,6 +36,7 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [englishReviewed, setEnglishReviewed] = useState(false);
 
   // Validation
   const maxTitleLen = 100;
@@ -45,10 +47,10 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
     url.trim().startsWith("https://") ||
     url.trim().startsWith("/");
 
+  const validCopy = canUseEnglishAnnouncementCopy(title) && canUseEnglishAnnouncementCopy(body);
   const isFormValid =
-    title.trim().length > 0 &&
+    validCopy &&
     title.length <= maxTitleLen &&
-    body.trim().length > 0 &&
     body.length <= maxBodyLen &&
     isUrlValid &&
     !isSending;
@@ -121,12 +123,13 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
   const handleInitiateSend = (e) => {
     e.preventDefault();
     if (!isFormValid) return;
+    setEnglishReviewed(false);
     setShowConfirmModal(true);
   };
 
   const handleConfirmSend = async () => {
+    if (!isFormValid || !englishReviewed) return;
     setShowConfirmModal(false);
-    if (isSending) return;
 
     setIsSending(true);
 
@@ -228,7 +231,7 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
           <div>
             <div className="flex justify-between items-center mb-1">
               <label className="text-xs font-bold text-[#FFD700]">
-                Title <span className="text-[#FF5722]">*</span>
+                English title <span className="text-[#FF5722]">*</span>
               </label>
               <span className={`text-[10px] ${title.length > maxTitleLen ? "text-red-400 font-bold" : "text-[#94A3B8]"}`}>
                 {title.length}/{maxTitleLen}
@@ -249,7 +252,7 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
           <div>
             <div className="flex justify-between items-center mb-1">
               <label className="text-xs font-bold text-[#FFD700]">
-                Message Body <span className="text-[#FF5722]">*</span>
+                English message <span className="text-[#FF5722]">*</span>
               </label>
               <span className={`text-[10px] ${body.length > maxBodyLen ? "text-red-400 font-bold" : "text-[#94A3B8]"}`}>
                 {body.length}/{maxBodyLen}
@@ -288,6 +291,11 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
           </div>
 
           {/* SUBMIT BUTTON */}
+          {title.trim() && body.trim() && !validCopy && (
+            <p className="text-xs text-[var(--text-muted)]" role="status">
+              Use English letters, numbers, and standard punctuation in both fields.
+            </p>
+          )}
           <button
             type="submit"
             disabled={!isFormValid || isSending}
@@ -485,6 +493,12 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
               <div className="text-[10px] text-[#FFD700] truncate pt-1">🔗 {url}</div>
             </div>
 
+            <label className="flex items-start gap-2 text-xs text-[var(--text-main)]">
+              <input type="checkbox" checked={englishReviewed} className="mt-0.5"
+                onChange={(event) => setEnglishReviewed(event.target.checked)} />
+              <span>I reviewed the title and message in English.</span>
+            </label>
+
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
@@ -496,7 +510,7 @@ export default function AdminNotificationManager({ themeMode = "dark", events })
               <button
                 type="button"
                 onClick={handleConfirmSend}
-                disabled={isSending}
+                disabled={isSending || !englishReviewed}
                 className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#FF5722] to-[#FFD700] text-black text-xs font-extrabold shadow-lg hover:brightness-110 flex items-center gap-1.5"
               >
                 {isSending ? (

@@ -96,21 +96,29 @@ self.addEventListener('fetch', (event) => {
 // WEB PUSH NOTIFICATION LISTENERS
 // ============================================================
 
+const pendingHistoryWrites = new Set();
+
 async function recordEventPush(payload) {
   const event = payload.event;
   if (payload.type !== 'event_reminder' || typeof event?.id !== 'string' ||
     !event.id || typeof event.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(event.date)) return;
   const id = 'event:' + event.date + ':' + event.id;
+  if (pendingHistoryWrites.has(id)) return;
+  pendingHistoryWrites.add(id);
   const entry = {
     id, kind: 'event', eventId: event.id, eventDate: event.date,
     title: payload.title, body: payload.body, timestamp: Date.now(),
   };
-  const cache = await caches.open(PUSH_HISTORY_CACHE);
-  const key = new URL('/.notification-history/' + encodeURIComponent(id), self.location.origin).href;
-  if (await cache.match(key)) return;
-  await cache.put(key, new Response(JSON.stringify(entry), { headers: { 'Content-Type': 'application/json' } }));
-  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  windows.forEach(client => client.postMessage({ type: 'notification-history-changed' }));
+  try {
+    const cache = await caches.open(PUSH_HISTORY_CACHE);
+    const key = new URL('/.notification-history/' + encodeURIComponent(id), self.location.origin).href;
+    if (await cache.match(key)) return;
+    await cache.put(key, new Response(JSON.stringify(entry), { headers: { 'Content-Type': 'application/json' } }));
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    windows.forEach(client => client.postMessage({ type: 'notification-history-changed' }));
+  } finally {
+    pendingHistoryWrites.delete(id);
+  }
 }
 
 self.addEventListener('push', (event) => {
@@ -119,7 +127,9 @@ self.addEventListener('push', (event) => {
   try {
     const payload = event.data.json();
 
-    const title = payload.title || '🌸 Tirumala Verse Alert';
+    const title = payload.type === 'event_reminder'
+      ? '🛕 Tirumala Event Reminder'
+      : payload.title || '🌸 Tirumala Verse Alert';
 
     // Validate and sanitize destination URL (Must be strictly HTTPS)
     let safeUrl = 'https://thetirumalaverse.in/';
@@ -142,10 +152,11 @@ self.addEventListener('push', (event) => {
       renotify: true
     };
 
-    event.waitUntil(Promise.all([
-      self.registration.showNotification(title, options),
-      recordEventPush({ ...payload, title, body: options.body }).catch(() => {}),
-    ]));
+    event.waitUntil(self.registration.showNotification(title, options).then(() =>
+      recordEventPush({ ...payload, title, body: options.body }).catch(() => {
+        // Native display succeeded even if this browser could not save the history.
+      })
+    ));
   } catch (err) {
     console.error('Error processing Web Push payload in Service Worker:', err);
   }

@@ -66,6 +66,7 @@ let pendingFactor;
 let holdStatus;
 let holdRefresh;
 const verifiedFactors = [];
+const publishedAnnouncements = [];
 try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
@@ -96,6 +97,10 @@ try {
         json = tokens("aal1");
         break;
       case "/auth/v1/user": json = fakeUser; break;
+      case "/rest/v1/rpc/publish_public_notification":
+        publishedAnnouncements.push(req.postDataJSON());
+        json = "00000000-0000-4000-8000-000000000011";
+        break;
       case "/rest/v1/rpc/admin_mfa_status": {
         if (expired) {
           status = 401;
@@ -219,6 +224,31 @@ try {
   await page.getByRole("button", { name: "Manage authenticators" }).waitFor();
   assert.equal(challengeCount, 3);
   assert.deepEqual(fakeUser.factors.map(factor => factor.friendly_name), ["Primary authenticator", "Spare authenticator"]);
+
+  await alerts.click();
+  const publisher = page.locator("form").filter({ has: page.getByRole("heading", { name: "Publish a public announcement" }) });
+  const title = publisher.getByLabel("English title");
+  const body = publisher.getByLabel("English message");
+  const reviewed = publisher.getByRole("checkbox", { name: "I reviewed the title and message in English." });
+  const publish = publisher.getByRole("button", { name: "Publish to History" });
+  await title.fill("Pilgrim information");
+  await body.fill("English and తెలుగు");
+  await publisher.getByText("Use English letters, numbers, and standard punctuation in both fields.").waitFor();
+  assert.equal(await publish.isEnabled(), false);
+  assert.equal(await reviewed.isEnabled(), false);
+  await body.fill("Visit the pilgrim desk today.");
+  assert.equal(await publish.isEnabled(), false);
+  await reviewed.check();
+  await body.fill("Visit the pilgrim desk tomorrow.");
+  assert.equal(await reviewed.isChecked(), false);
+  assert.equal(await publish.isEnabled(), false);
+  await reviewed.check();
+  await publish.click();
+  await publisher.getByText("Announcement published.", { exact: true }).waitFor();
+  assert.deepEqual(publishedAnnouncements, [{
+    p_title: "Pilgrim information", p_body: "Visit the pilgrim desk tomorrow.",
+    p_event_id: null, p_event_date: null, p_english_reviewed: true,
+  }]);
 
   // A stale successful access response must not reopen a downgraded session.
   await inbox.click();

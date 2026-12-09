@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { isRetiredEvent } from '../utils/retiredEvents.js';
 import { eventNotificationPath, getReminderStart, getReminderTime } from '../utils/eventNotifications.js';
 import { recordNotification } from '../utils/notificationHistory.js';
+import { getNotificationEventTitle } from '../utils/notificationCopy.js';
 import { toast } from '../utils/toast.js';
 
 const STORAGE_KEY = 'tirumala_verse_reminders';
@@ -93,14 +94,14 @@ export function useEventReminderScheduler(events, enabled) {
           const entry = {
             id: `reminder:${id}:${pending.remindAt}`,
             kind: 'reminder',
-            title: event.title,
-            body: 'Your scheduled reminder for this event.',
+            title: getNotificationEventTitle(event),
+            body: 'Your scheduled reminder is due.',
             eventId: id,
             eventDate: event.startDate ?? event.start_date,
             timestamp: Date.now(),
           };
-          recordNotification(entry);
           fireNotification(entry);
+          recordNotification(entry);
         }
       }, Math.min(delay, MAX_TIMER_DELAY)));
     }
@@ -158,7 +159,7 @@ export function useUpcomingReminders(events) {
     return [{
       id,
       remindAt: reminder.remindAt,
-      title: event?.title || 'Calendar event',
+      title: getNotificationEventTitle(event),
       eventDate: event?.startDate ?? event?.start_date ?? reminder.eventDate,
     }];
   }).sort((a, b) => a.remindAt - b.remindAt);
@@ -192,7 +193,7 @@ export default function useRemindMe(event) {
 
     const current = loadReminders();
     const reminder = {
-      title: event.title,
+      title: getNotificationEventTitle(event),
       eventDate: event.startDate ?? event.start_date,
       remindAt,
       startsAt: start

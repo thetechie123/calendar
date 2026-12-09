@@ -1,8 +1,13 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import vm from 'node:vm';
+import { buildEventNotificationPayload } from '../processEventNotifications.mjs';
 import { eventNotificationPath, findDailyAlertEvent, formatNotificationTime } from '../src/utils/eventNotifications.js';
+import { canUseEnglishAnnouncementCopy, getNotificationEventTitle } from '../src/utils/notificationCopy.js';
 import { fetchPublicNotifications } from '../src/utils/publicNotifications.js';
 import {
   combineNotificationHistory, HISTORY_ENTRY_PREFIX, HISTORY_STATE_PREFIX, persistHistoryState, readHistoryStorage,
@@ -94,13 +99,93 @@ test('event links carry safe parameters, preserve the occurrence, and use IST', 
   assert.equal(findDailyAlertEvent([{ ...event, templeId: 'tiruchanur' }, event], Date.parse('2026-12-09T04:00Z')), event);
 });
 
-test('service worker records only new structured event pushes and preserves native delivery and cache', async () => {
+test('notification copy uses the English event title and a generic fallback for missing or non-Latin titles', () => {
+  assert.equal(getNotificationEventTitle({ title: 'Garuda Sēva', titleTe: 'గరుడ సేవ' }), 'Garuda Sēva');
+  assert.equal(getNotificationEventTitle({ title: 'గరుడ సేవ', titleTe: 'గరుడ సేవ' }), 'Calendar event');
+  assert.equal(getNotificationEventTitle({ title: 'Garuda Seva (గరుడ సేవ)' }), 'Calendar event');
+  assert.equal(getNotificationEventTitle({ title_te: 'గరుడ సేవ' }), 'Calendar event');
+  assert.equal(canUseEnglishAnnouncementCopy('Pilgrims’ desk — ₹50.\nFrom 9 am.'), true);
+  assert.equal(canUseEnglishAnnouncementCopy('Garuda Seva గరుడ సేవ'), false);
+  assert.equal(canUseEnglishAnnouncementCopy('Pilgrim desk \u202E'), false);
+  assert.equal(canUseEnglishAnnouncementCopy('123…'), false);
+  // The character guard is not a language detector.
+  assert.equal(canUseEnglishAnnouncementCopy('Hola peregrinos'), true);
+});
+
+test('automatic worker payload uses the English source title regardless of the Telugu event title', () => {
+  const event = { id: 'fixture', start_date: '2026-12-09', title_te: 'గరుడ సేవ' };
+  const timed = buildEventNotificationPayload({ ...event, title: 'Garuda Seva', start_time: '18:30:00' });
+  assert.equal(timed.title, '🛕 Tirumala Event Reminder');
+  assert.equal(timed.body, '"Garuda Seva" begins in 30 minutes at 6:30 PM IST.');
+  assert.equal(timed.url, 'https://thetirumalaverse.in/calendar?event=fixture&eventDay=2026-12-09');
+  const untimed = buildEventNotificationPayload(event);
+  assert.equal(untimed.body, 'Today\'s event at Tirumala Temple: "Calendar event".');
+});
+
+test('admin worker rejects unsupported copy before looking up recipients and preserves compliant dispatch', async () => {
+  const fixture = `
+    import assert from 'node:assert/strict';
+    import { createECDH } from 'node:crypto';
+    const keys = createECDH('prime256v1');
+    keys.setPrivateKey(Buffer.alloc(32, 1));
+    process.env.VAPID_PRIVATE_KEY = keys.getPrivateKey().toString('base64url');
+    process.env.VITE_VAPID_PUBLIC_KEY = keys.getPublicKey().toString('base64url');
+    process.env.VAPID_SUBJECT = 'mailto:fixture@example.invalid';
+    process.env.VITE_SUPABASE_URL = 'https://outbox-fixture.invalid';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-service-key';
+    const calls = [];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://outbox-fixture.invalid');
+      const payload = init.body ? JSON.parse(init.body) : null;
+      let result;
+      if (url.pathname === '/rest/v1/admin_custom_notifications' && init.method === 'GET') {
+        result = [
+          { id: 'ineligible', title: 'Mixed గరుడ సేవ', body: 'Announcement' },
+          { id: 'eligible', title: 'Pilgrim assistance', body: 'Visit the information desk.' },
+        ];
+      } else if (url.pathname === '/rest/v1/rpc/claim_admin_notification') {
+        calls.push(['claim', payload.p_notification_id]);
+        result = true;
+      } else if (url.pathname === '/rest/v1/push_subscriptions') {
+        calls.push(['read subscriptions']);
+        result = [];
+      } else if (url.pathname === '/rest/v1/admin_custom_notifications' && init.method === 'PATCH') {
+        calls.push(['update', url.searchParams.get('id'), payload.status]);
+        return new Response(null, { status: 204 });
+      } else {
+        assert.fail('Unexpected worker request: ' + url.pathname);
+      }
+      return Response.json(result);
+    };
+    process.on('exit', () => {
+      assert.deepEqual(calls, [
+        ['claim', 'ineligible'], ['update', 'eq.ineligible', 'failed'],
+        ['claim', 'eligible'], ['read subscriptions'], ['update', 'eq.eligible', 'completed'],
+      ]);
+    });
+  `;
+  const args = [
+    '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
+    fileURLToPath(new URL('../processAdminNotifications.mjs', import.meta.url)),
+  ];
+  await promisify(execFile)(process.execPath, args, { timeout: 10_000 });
+});
+
+const eventPush = {
+  type: 'event_reminder', title: 'Tirumala Event Reminder | తిరుమల', body: 'The event begins soon.',
+  event: { id: 'fixture', date: '2026-12-09' },
+  url: 'https://example.test/calendar?event=fixture&eventDay=2026-12-09',
+};
+
+async function mockServiceWorker({ display, beforeSave } = {}) {
   const source = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   const handlers = new Map();
   const records = new Map();
   const shown = [];
   const messages = [];
   const deleted = [];
+  const writes = [];
   const historyCache = 'tirumala-push-history-v1';
   vm.runInNewContext(source, {
     URL, Response,
@@ -109,35 +194,87 @@ test('service worker records only new structured event pushes and preserves nati
       delete: async key => deleted.push(key),
       open: async key => {
         assert.equal(key, historyCache);
-        return { match: async url => records.get(url), put: async (url, response) => records.set(url, response) };
+        return {
+          match: async url => records.get(url),
+          put: async (url, response) => {
+            writes.push(url);
+            await beforeSave?.();
+            records.set(url, response);
+          },
+        };
       },
     },
     self: {
       location: { origin: 'https://example.test' },
       addEventListener: (event, handler) => handlers.set(event, handler),
-      registration: { showNotification: async (...args) => shown.push(args) },
+      registration: { showNotification: async (...args) => {
+        await display?.();
+        shown.push(args);
+      } },
       clients: { matchAll: async () => [{ postMessage: message => messages.push(message) }], claim: async () => {} },
     },
   });
-  let pending;
   const dispatch = async (event, data) => {
+    let pending;
     handlers.get(event)({ data: { json: () => data }, waitUntil: work => { pending = work; } });
     await pending;
   };
+  return { dispatch, deleted, shown, records, messages, writes };
+}
+
+test('service worker records only new structured event pushes and preserves native delivery and cache', async () => {
+  const { dispatch, deleted, shown, records, messages } = await mockServiceWorker();
   await dispatch('activate');
   assert.deepEqual(deleted, ['old-cache']);
   await dispatch('push', { type: 'admin_custom', title: 'Private push' });
   assert.equal(records.size, 0);
-  const event = {
-    type: 'event_reminder', title: 'Tirumala Event Reminder', body: 'The event begins soon.',
-    event: { id: 'fixture', date: '2026-12-09' },
-    url: 'https://example.test/calendar?event=fixture&eventDay=2026-12-09',
-  };
-  await dispatch('push', event);
-  await dispatch('push', event);
+  await dispatch('push', eventPush);
+  await dispatch('push', eventPush);
   assert.equal(shown.length, 3);
-  assert.equal(shown[1][1].data.url, event.url);
+  assert.equal(shown[1][0], '🛕 Tirumala Event Reminder');
+  assert.equal(shown[1][1].data.url, eventPush.url);
   assert.equal(messages.length, 1);
   assert.equal(records.size, 1);
   assert.equal((await [...records.values()][0].json()).eventId, 'fixture');
+});
+
+test('service worker waits for display and a rejected display leaves no history', async () => {
+  const native = Promise.withResolvers();
+  const { dispatch, records, messages, writes } = await mockServiceWorker({ display: () => native.promise });
+  const work = dispatch('push', eventPush);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 0);
+  native.reject(new Error('Display failed'));
+  await assert.rejects(work, /Display failed/);
+  assert.equal(records.size, 0);
+  assert.equal(messages.length, 0);
+});
+
+test('history persistence failure leaves native display intact and a later push can record it', async () => {
+  let rejectWrite = true;
+  const { dispatch, records, shown, messages } = await mockServiceWorker({
+    beforeSave: () => { if (rejectWrite) throw new Error('Cache unavailable'); },
+  });
+  await dispatch('push', eventPush);
+  assert.equal(shown.length, 1);
+  assert.equal(records.size, 0);
+  assert.equal(messages.length, 0);
+  rejectWrite = false;
+  await dispatch('push', eventPush);
+  assert.equal(shown.length, 2);
+  assert.equal(records.size, 1);
+  assert.equal(messages.length, 1);
+});
+
+test('concurrent duplicate pushes perform one history write and one history update', async () => {
+  const save = Promise.withResolvers();
+  const { dispatch, records, messages, writes } = await mockServiceWorker({ beforeSave: () => save.promise });
+  const first = dispatch('push', eventPush);
+  const duplicate = dispatch('push', eventPush);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 1);
+  save.resolve();
+  await Promise.all([first, duplicate]);
+  assert.equal(records.size, 1);
+  assert.equal(messages.length, 1);
 });

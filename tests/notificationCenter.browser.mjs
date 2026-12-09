@@ -219,8 +219,12 @@ try {
   await page.getByText('Web Push enabled.', { exact: true }).waitFor();
   assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe'].includes(type)),
     [['permission', true], ['subscribe', true]]);
+  const subscriptionMutations = () => push.calls.filter(call => /^(register|change)_owned_push_subscription$/.test(call));
+  const mutationsBeforeTranslation = subscriptionMutations();
   await page.getByRole('button', { name: 'Switch to Telugu' }).click();
-  assert.equal((await calls(page)).filter(([type]) => type === 'subscribe').length, 1);
+  assert.deepEqual((await calls(page)).filter(([type]) => ['permission', 'subscribe', 'unsubscribe'].includes(type)),
+    [['permission', true], ['subscribe', true]]);
+  assert.deepEqual(subscriptionMutations(), mutationsBeforeTranslation);
 
   // A second tab observes per-notification read markers written by the first tab.
   const second = await visit(context);

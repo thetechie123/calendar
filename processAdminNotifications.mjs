@@ -1,5 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
+import { canUseEnglishAnnouncementCopy } from "./src/utils/notificationCopy.js";
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -62,6 +63,16 @@ export async function processPendingAdminNotifications() {
         console.log(
           `[ADMIN PUSH] Notification ${notif.id} already claimed by another process. Skipping.`
         );
+        continue;
+      }
+
+      if (!canUseEnglishAnnouncementCopy(notif.title) || !canUseEnglishAnnouncementCopy(notif.body)) {
+        const { error } = await supabase
+          .from("admin_custom_notifications")
+          .update({ status: "failed" })
+          .eq("id", notif.id);
+        if (error) console.error(`[ADMIN PUSH ERROR] Could not mark notification ${notif.id} as failed.`);
+        else console.warn(`[ADMIN PUSH] Notification ${notif.id} failed the English copy check.`);
         continue;
       }
 
