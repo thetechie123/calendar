@@ -6,7 +6,7 @@ import './notification-center.css';
 
 const labels = {
   announcement: 'Announcement', daily: 'In-app daily alert',
-  event: 'Tirumala event alert', reminder: 'In-app reminder',
+  event: 'Tirumala event alert', reminder: 'In-app reminder', personal: 'Personal reminder',
 };
 const tabs = ['history', 'reminders'];
 const actions = 'notification-actions';
@@ -26,7 +26,7 @@ function EventLink({ entry, onOpen, label = entry.title }) {
 }
 
 function HistoryItem({ entry, markRead, onEvent, highlighted }) {
-  const Icon = entry.kind === 'announcement' ? Megaphone : entry.kind === 'reminder' ? Clock : CalendarDays;
+  const Icon = entry.kind === 'announcement' ? Megaphone : ['reminder', 'personal'].includes(entry.kind) ? Clock : CalendarDays;
   return (
     <li className="notification-item" data-unread={entry.unread}>
       <span className="notification-kind"><Icon aria-hidden="true" size={17} /></span>
@@ -76,6 +76,7 @@ function PushSettings({ settings }) {
         {checking ? 'Checking notifications…' : enabled ? 'Notifications On' : 'Notifications Off'}
       </h3>
       <p>Get Srivari Temple alerts and administrator announcements even when this site is closed.</p>
+      {canDisable && <p>Disabling notifications cancels background reminders on this device.</p>}
       {blocked && <p>Notifications are blocked. Allow them in your browser settings.</p>}
       {!checking && !blocked && !canEnable && !enabled && <p>Notifications are unavailable on this browser.</p>}
       {subscription === 'unknown' && canEnable && !feedback && <p>Could not check notifications. Try enabling them again.</p>}
@@ -112,7 +113,7 @@ export function NotificationOptIn({ settings }) {
 }
 
 export default function NotificationCenter({
-  history, settings, reminders, onCancelReminder, onEvent, onDismiss, desktopBellRef, announcementId,
+  history, settings, personalReminders, onEvent, onDismiss, desktopBellRef, announcementId,
 }) {
   const dialogRef = useRef(null);
   const tabsRef = useRef({});
@@ -121,6 +122,8 @@ export default function NotificationCenter({
   const [showSettings, setShowSettings] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [reminderFeedback, setReminderFeedback] = useState(null);
+  const [canceling, setCanceling] = useState(null);
+  const { reminders, enabled, loading: remindersLoading, error: remindersError, refresh, cancel } = personalReminders;
   const [clearedLink, setClearedLink] = useState(null);
   const activeLink = announcementId !== clearedLink ? announcementId : null;
   const linked = activeLink ? history.linkedAnnouncement : null;
@@ -194,8 +197,17 @@ export default function NotificationCenter({
           role={showSettings ? undefined : 'tabpanel'}
           aria-labelledby={showSettings ? undefined : 'notification-tab-' + tab}
         >
-          {!showSettings && tab === 'reminders' && (
-            <p className="notification-status">Personal reminders run while this site is open.</p>
+          {!showSettings && tab === 'reminders' && !enabled && (
+            <p className="notification-status">Enable Notifications for reminders when the site is closed. In-app reminders appear while the site is open.</p>
+          )}
+          {!showSettings && tab === 'reminders' && remindersLoading && (
+            <p className="notification-status" role="status">Loading reminders…</p>
+          )}
+          {!showSettings && tab === 'reminders' && remindersError && (
+            <div className={actions}>
+              <p className="notification-status" role="alert">Could not load background reminders.</p>
+              <button type="button" onClick={refresh}>Retry</button>
+            </div>
           )}
           {!showSettings && tab === 'reminders' && reminderFeedback && (
             <p className="notification-status" role={reminderFeedback.error ? 'alert' : 'status'}>
@@ -252,21 +264,27 @@ export default function NotificationCenter({
                     <time className="notification-meta" dateTime={new Date(reminder.remindAt).toISOString()}>
                       {formatNotificationTime(reminder.remindAt)}
                     </time>
+                    <p className="notification-meta">{reminder.local ? 'In-app reminder' : 'Background reminder'}</p>
                     <div className={actions + ' mt-1'}>
-                      <button type="button" onClick={() => {
-                        if (onCancelReminder(reminder.id)) {
+                      <button type="button" aria-disabled={canceling !== null || reminder.status === 'sending'} onClick={async () => {
+                        if (canceling !== null || reminder.status === 'sending') return;
+                        setCanceling(reminder.id);
+                        try {
+                          await cancel(reminder);
                           setReminderFeedback({ message: 'Reminder canceled.' });
-                          panelRef.current.focus();
-                        } else {
-                          setReminderFeedback({ message: 'Could not cancel the reminder.', error: true });
+                          panelRef.current?.focus();
+                        } catch (error) {
+                          setReminderFeedback({ message: error.message, error: true });
+                        } finally {
+                          setCanceling(null);
                         }
-                      }}>Cancel reminder<span className="sr-only"> for {reminder.title}</span></button>
+                      }}>{reminder.status === 'sending' ? 'Sending reminder' : 'Cancel reminder'}<span className="sr-only"> for {reminder.title}</span></button>
                     </div>
                   </div>
                 </li>
               ))}
             </ul>
-          ) : (
+          ) : !remindersLoading && !remindersError && (
             <div className="notification-empty"><Clock aria-hidden="true" size={23} />
               <p>No upcoming reminders.</p><p>Choose Remind Me on a calendar event to add one.</p>
             </div>

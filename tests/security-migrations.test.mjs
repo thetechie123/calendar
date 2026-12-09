@@ -423,6 +423,137 @@ try {
   }]);
   assert.equal(await retryAnnouncement(draftId, 1), false);
   console.log("PASS announcement atomic publication, authorization, deduplicated retry, recipient snapshot, and crash recovery");
+
+  // The earlier permission fixture used integer IDs. Use the application event shape from cloudSync here.
+  await db.exec(`RESET ROLE;
+    ALTER TABLE public.events ALTER COLUMN id TYPE text USING id::text,
+      ADD COLUMN title text, ADD COLUMN title_te text,
+      ADD COLUMN start_date date, ADD COLUMN end_date date;
+    SET TIME ZONE 'America/Los_Angeles';
+    INSERT INTO public.events(id,title,title_te,start_date,end_date,start_time) VALUES
+      ('reminder-fixture-a','Temple Procession','తెలుగు', (now() AT TIME ZONE 'Asia/Kolkata')::date+3,
+        (now() AT TIME ZONE 'Asia/Kolkata')::date+4,'07:30'),
+      ('reminder-fixture-b','తెలుగు','తెలుగు', (now() AT TIME ZONE 'Asia/Kolkata')::date+3,NULL,NULL);
+  `);
+  await apply(staging, 'personal_event_reminders.sql');
+  const token = 'ab'.repeat(32);
+  const secondToken = 'cd'.repeat(32);
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/reminder-fixture-a';
+  const secondEndpoint = 'https://fcm.googleapis.com/fcm/send/reminder-fixture-b';
+  const occurrence = await value("SELECT start_date::text FROM public.events WHERE id='reminder-fixture-a'");
+  const nextOccurrence = await value("SELECT end_date::text FROM public.events WHERE id='reminder-fixture-a'");
+  const expectedDue = await value(`SELECT ((date '${occurrence}'-1 + time '08:00') AT TIME ZONE 'Asia/Kolkata')::text`);
+  const scalar = async (statement, params) => Object.values((await db.query(statement, params)).rows[0])[0];
+  const saveReminder = (day = occurrence, event = 'reminder-fixture-a', owner = token, target = endpoint) =>
+    scalar('SELECT public.save_owned_event_reminder($1,$2,$3,$4)', [target, owner, event, day]);
+  const listReminders = (target = endpoint, owner = token) =>
+    db.query('SELECT r FROM public.list_owned_event_reminders($1,$2) r', [target, owner]);
+  const cancelReminder = (id, target = endpoint, owner = token) =>
+    scalar('SELECT public.cancel_owned_event_reminder($1,$2,$3)', [target, owner, id]);
+  const claim = async () => (await db.query('SELECT * FROM public.claim_due_event_reminders(8)')).rows;
+  const startSend = job => scalar('SELECT public.begin_event_reminder_send($1,$2)', [job.id, job.token]);
+  const finishSend = (job, outcome) => scalar('SELECT public.finish_event_reminder_send($1,$2,$3)', [job.id, job.token, outcome]);
+  const makeDue = async id => db.query(`UPDATE push_security.event_reminders
+    SET remind_at=now()-interval '1 second',next_attempt_at=now()-interval '1 second' WHERE id=$1`, [id]);
+  const expireLease = async id => db.query("UPDATE push_security.event_reminders SET lease_until=now()-interval '1 second' WHERE id=$1", [id]);
+  for (const [address, owner] of [[endpoint, token], [secondEndpoint, secondToken]]) {
+    await db.query(`INSERT INTO public.push_subscriptions(endpoint,p256dh,auth,ownership_hash,ownership_revision)
+      VALUES ($1,'fixture','fixture',push_security.owner_hash($2),1)`, [address, owner]);
+  }
+
+  await become('anon', null, 'aal1');
+  await assert.rejects(claim(), { code: '42501' });
+  await assert.rejects(db.query('SELECT * FROM push_security.event_reminders'), { code: '42501' });
+  await assert.rejects(saveReminder(occurrence, 'reminder-fixture-a', 'tampered'), { code: '42501' });
+  await assert.rejects(saveReminder(occurrence, 'reminder-fixture-a', secondToken), { code: '42501' });
+  await assert.rejects(saveReminder('2099-01-01'), { code: 'PT422' });
+  await assert.rejects(saveReminder(nextOccurrence, 'reminder-fixture-b'), { code: 'PT422' });
+  const personal = await saveReminder();
+  assert.deepEqual(await saveReminder(), personal);
+  assert.deepEqual(Object.keys(personal).sort(), ['eventDate', 'eventId', 'id', 'remindAt', 'status', 'title']);
+  assert.equal(new Date(personal.remindAt).toISOString(), new Date(expectedDue).toISOString());
+  assert.match(new Date(personal.remindAt).toISOString(), /T02:30:00\.000Z$/);
+  assert.equal(personal.title, 'Temple Procession');
+  const nextDay = await saveReminder(nextOccurrence);
+  const another = await saveReminder(occurrence, 'reminder-fixture-b');
+  assert.equal(another.title, 'Calendar event');
+  assert.equal((await listReminders()).rows.length, 3);
+  await become('authenticated', other, 'aal1');
+  assert.equal((await listReminders(endpoint, secondToken)).rows.length, 0);
+  assert.equal(await cancelReminder(personal.id, secondEndpoint, secondToken), 'unavailable');
+  await assert.rejects(startSend({ id: personal.id, token: personal.id }), { code: '42501' });
+  await assert.rejects(db.query('SELECT endpoint FROM public.push_subscriptions'), { code: '42501' });
+  await db.exec('RESET ROLE');
+  await makeDue(personal.id);
+  await makeDue(another.id);
+  await become('service_role', null, 'aal1');
+  await assert.rejects(listReminders(), { code: '42501' });
+  const overlapping = (await Promise.all([claim(), claim()])).flat();
+  assert.equal(overlapping.length, 2);
+  assert.equal(new Set(overlapping.map(job => job.id)).size, 2);
+  const firstClaim = overlapping.find(job => job.id === personal.id);
+  const cancelBeforeSend = overlapping.find(job => job.id === another.id);
+  await become('anon', null, 'aal1');
+  assert.equal(await cancelReminder(another.id), 'cancelled');
+  await db.exec('RESET ROLE');
+  await expireLease(personal.id);
+  await become('service_role', null, 'aal1');
+  const [reclaimed] = await claim();
+  assert.equal(reclaimed.id, personal.id);
+  assert.notEqual(firstClaim.token, reclaimed.token);
+  assert.equal(await startSend(firstClaim), null);
+  assert.equal(await startSend(cancelBeforeSend), null);
+  assert.equal((await startSend(reclaimed)).eventDate, occurrence);
+  assert.equal(await startSend(reclaimed), null);
+  await become('anon', null, 'aal1');
+  assert.equal(await cancelReminder(personal.id), 'too_late');
+  await become('service_role', null, 'aal1');
+  assert.equal(await finishSend(reclaimed, 'retryable'), true);
+  assert.deepEqual(await claim(), []);
+  for (let attempt = 2; attempt <= 3; attempt++) {
+    await db.exec('RESET ROLE');
+    await makeDue(personal.id);
+    await become('service_role', null, 'aal1');
+    const [retry] = await claim();
+    assert.ok(await startSend(retry));
+    assert.equal(await finishSend(reclaimed, 'accepted'), false);
+    assert.equal(await finishSend(retry, 'retryable'), true);
+    assert.deepEqual(await claim(), []);
+  }
+  await db.exec('RESET ROLE');
+  assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [personal.id]), 'failed');
+  await makeDue(nextDay.id);
+  await become('service_role', null, 'aal1');
+  const [ambiguous] = await claim();
+  assert.ok(await startSend(ambiguous));
+  await db.exec('RESET ROLE');
+  await expireLease(nextDay.id);
+  await become('service_role', null, 'aal1');
+  assert.deepEqual(await claim(), []);
+  assert.equal(await finishSend(ambiguous, 'accepted'), false);
+  await db.exec('RESET ROLE');
+  assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [nextDay.id]), 'unknown');
+
+  await become('anon', null, 'aal1');
+  const forDeadSubscription = await saveReminder(occurrence, 'reminder-fixture-b');
+  assert.equal(forDeadSubscription.id, another.id);
+  const subscription = await scalar('SELECT public.get_owned_push_subscription($1,$2)', [endpoint, token]);
+  const retired = await scalar('SELECT public.change_owned_push_subscription($1,$2,$3,NULL)', [endpoint, token, subscription.revision]);
+  assert.ok(retired);
+  assert.deepEqual((await listReminders()).rows, []);
+  await assert.rejects(saveReminder(), { code: '42501' });
+  const renewed = await saveReminder(occurrence, 'reminder-fixture-b', secondToken, secondEndpoint);
+  assert.notEqual(renewed.id, another.id);
+  await db.exec('RESET ROLE');
+  assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [another.id]), 'cancelled');
+  await makeDue(renewed.id);
+  await db.exec("UPDATE public.events SET start_time='09:00' WHERE id='reminder-fixture-b'");
+  await become('service_role', null, 'aal1');
+  const [stale] = await claim();
+  assert.equal(await startSend(stale), null);
+  await db.exec('RESET ROLE');
+  assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [renewed.id]), 'expired');
+  console.log('PASS reminder ownership, grants, IST, occurrences, deduplication, retries, cancellation, renewal, stale events and recovery');
 } finally {
   await db.close();
 }

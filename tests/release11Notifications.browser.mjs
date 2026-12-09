@@ -79,10 +79,12 @@ async function open({ now, rows, eventId, stored = {}, failNative = false }) {
     });
     const registration = {
       showNotification: async (title, options) => attempt('daily', title, options),
+      pushManager: { getSubscription: async () => null },
     };
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { ready: Promise.resolve(registration), register: async () => registration }
+      value: { ready: Promise.resolve(registration), register: async () => registration,
+        getRegistration: async () => registration }
     });
     localStorage.setItem('tirumala_notifications_enabled', 'true');
     sessionStorage.setItem('tirumala_notif_prompted', 'true');
@@ -147,15 +149,15 @@ try {
       await page.getByRole('button', { name: 'Close event details' }).waitFor();
     }
     await page.clock.fastForward(3_600_010);
-    await until(async () => (await sent(page)).some(message => message.title.includes(event.title)), 'Future reminder was not delivered');
-    assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
-    const history = await page.evaluate(() => Object.entries(localStorage)
+    const reminderHistory = () => page.evaluate(() => Object.entries(localStorage)
       .filter(([storageKey]) => storageKey.startsWith('tirumala_notification_entry:reminder:'))
       .map(([, entry]) => JSON.parse(entry)));
-    assert(history.some(entry => entry.eventId === event.id && entry.title === event.title));
+    await until(async () => (await reminderHistory()).some(entry => entry.eventId === event.id && entry.title === event.title),
+      'In-app reminder did not appear in History');
     assert(!Object.hasOwn(await saved(page), event.id));
     await page.clock.fastForward(30_000);
-    assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
+    assert.equal((await reminderHistory()).filter(entry => entry.eventId === event.id).length, 1);
+    assert(!(await sent(page)).some(message => message.channel === 'reminder'));
     await context.close();
   }
 
@@ -172,6 +174,7 @@ try {
   await until(async () => (await sent(dateOnlyCheck.page)).some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)), 'Date-only festival daily alert was not delivered');
   await remind(dateOnlyCheck.page).click();
   assert.equal((await saved(dateOnlyCheck.page))[dateOnly.id].remindAt, at('2026-12-04', '05:00:00'));
+  await dateOnlyCheck.page.clock.runFor(650);
   await dateOnlyCheck.page.getByRole('button', { name: 'Cancel Reminder', exact: true }).filter({ visible: true }).last().click();
   await dateOnlyCheck.page.clock.fastForward(3_600_010);
   assert(!(await sent(dateOnlyCheck.page)).some(message => message.channel === 'reminder'));
@@ -187,7 +190,7 @@ try {
   await rejected.page.clock.fastForward(3_600_010);
   const attempts = await rejected.page.evaluate(() => window.mockDisplayAttempts);
   assert(attempts.some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)));
-  assert(attempts.some(message => message.channel === 'reminder' && message.title.includes(dateOnly.title)));
+  assert(!attempts.some(message => message.channel === 'reminder'));
   assert(attempts.every(message => !message.title.includes(rejectedEvent.title_te) && !message.body.includes(rejectedEvent.title_te)));
   assert.deepEqual(await sent(rejected.page), []);
   assert.equal(await rejected.page.evaluate(() => localStorage.getItem('tirumala_last_notified_date')), null);

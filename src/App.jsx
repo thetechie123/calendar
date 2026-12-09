@@ -5,7 +5,7 @@ import useTheme from "./hooks/useTheme";
 import useLocalStorage from "./hooks/usePersistentState";
 import useCurrentIST from "./hooks/useCurrentIST";
 import { projectVaikunthaDay } from "./utils/calendarMonthUtils";
-import { cancelEventReminder, useEventReminderScheduler, useUpcomingReminders } from "./hooks/useRemindMe";
+import { RemindersContext, useEventReminderScheduler, usePersonalReminders } from "./hooks/useRemindMe";
 import { eventNotificationPath, findDailyAlertEvent, isCalendarDate } from "./utils/eventNotifications";
 import useNotificationHistory from './hooks/useNotificationHistory';
 import useNotificationSettings from './hooks/useNotificationSettings';
@@ -197,7 +197,7 @@ export default function App() {
         const eventId = searchParams.get('event');
         if (eventId && Array.isArray(eventsListRef.current) && eventsListRef.current.length > 0) {
           const matched = eventsListRef.current.find(e => e && String(e.id) === String(eventId));
-          if (matched) setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
+          if (matched) setSelectedEventModal(eventOnCalendarDay(matched, searchParams.get('eventDay')));
         } else if (!eventId) {
           setSelectedEventModal(null);
         }
@@ -262,7 +262,7 @@ export default function App() {
       if (eventId) {
         const matched = eventsList.find(e => e && String(e.id) === String(eventId));
         if (matched) {
-          setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
+          setSelectedEventModal(eventOnCalendarDay(matched, searchParams.get('eventDay')));
         } else if (!eventsCloudReady) {
           return;
         }
@@ -527,8 +527,8 @@ export default function App() {
 
   const latestSelectedEvent = selectedEventModal && safeEventsList.find(event => event.id === selectedEventModal.id);
 
-  useEventReminderScheduler(safeEventsList, eventsCloudReady);
-  const upcomingReminders = useUpcomingReminders(safeEventsList);
+  const personalReminders = usePersonalReminders(safeEventsList, notificationSettings, notificationOpen);
+  useEventReminderScheduler(safeEventsList, eventsCloudReady, personalReminders.server);
   const dailyAlert = eventsCloudReady ? findDailyAlertEvent(safeEventsList) : null;
   const nativeDailyDate = useRef(null);
   const notificationDay = new URLSearchParams(window.location.search).get('eventDay');
@@ -554,7 +554,7 @@ export default function App() {
     const event = safeEventsList.find(item => String(item.id) === (entry.eventId ?? entry.id));
     setSelectedTemple('all');
     handleNavigatePath(path);
-    if (event) setSelectedEventModal(projectVaikunthaDay(event, entry.eventDate));
+    if (event) setSelectedEventModal(eventOnCalendarDay(event, entry.eventDate));
     else toast.info('The event is no longer available.');
   };
 
@@ -654,6 +654,7 @@ export default function App() {
   }
 
   return (
+    <RemindersContext.Provider value={personalReminders}>
     <div className="min-h-screen flex flex-col transition-colors duration-300">
       
       {/* SEAMLESS ADMIN TOP BAR */}
@@ -699,10 +700,9 @@ export default function App() {
       />
       {notificationOpen && (
         <NotificationCenter history={notificationHistory} settings={notificationSettings}
-          reminders={upcomingReminders} desktopBellRef={desktopBellRef}
+          personalReminders={personalReminders} desktopBellRef={desktopBellRef}
           announcementId={announcementTarget}
           onDismiss={dismissNotifications} onEvent={openNotificationEvent}
-          onCancelReminder={cancelEventReminder}
         />
       )}
 
@@ -817,7 +817,7 @@ export default function App() {
       {selectedEventModal && (
         <Suspense fallback={null}>
           <EventDetailModal
-            event={projectVaikunthaDay(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
+            event={eventOnCalendarDay(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
             onClose={() => {
               setSelectedEventModal(null);
               try {
@@ -900,5 +900,13 @@ export default function App() {
       {/* Global Toast Notifications Container */}
       <ToastContainer themeMode={themeMode} />
     </div>
+    </RemindersContext.Provider>
   );
+}
+
+function eventOnCalendarDay(event, day) {
+  if (!isCalendarDate(day) || day < event.startDate || day > (event.endDate || event.startDate)) {
+    return projectVaikunthaDay(event);
+  }
+  return { ...projectVaikunthaDay(event, day), calendarDate: day };
 }

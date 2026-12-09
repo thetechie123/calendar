@@ -65,13 +65,13 @@ export async function initWebPush() {
   }
 }
 
-export async function sendClaimedAnnouncement(supabase, sub, payload) {
+export async function sendClaimedPush(supabase, sub, payload, ttl) {
   if (!canSendToSubscription(sub)) return 'failed';
 
   let outcome;
   let metadata;
   try {
-    await sendPush(sub, payload);
+    await sendPush(sub, payload, ttl);
     outcome = 'accepted';
     metadata = { last_success_at: new Date().toISOString(), failure_count: 0 };
   } catch (error) {
@@ -94,11 +94,11 @@ export async function sendClaimedAnnouncement(supabase, sub, payload) {
   return outcome;
 }
 
-function sendPush(sub, payload) {
+function sendPush(sub, payload, ttl) {
   return webpush.sendNotification(
     { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
     JSON.stringify(payload),
-    { timeout: 10000 }
+    { timeout: 10000, ...(ttl == null ? {} : { TTL: ttl }) }
   );
 }
 

@@ -1,7 +1,7 @@
 import { disablePushSubscription, savePushSubscription } from "./ownedPushSubscription.js";
-import { forgetPushOwner, getOrCreatePushOwner, getPushOwner } from "./pushOwnershipStore.js";
+import { forgetPushOwner, getOrCreatePushOwner, getPushOwner, listOwnedPushEndpoints } from "./pushOwnershipStore.js";
 
-const owners = { get: getPushOwner, getOrCreate: getOrCreatePushOwner, forget: forgetPushOwner };
+const owners = { get: getPushOwner, getOrCreate: getOrCreatePushOwner, forget: forgetPushOwner, list: listOwnedPushEndpoints };
 const VAPID_PUBLIC_KEY = import.meta.env.VITE_VAPID_PUBLIC_KEY?.trim();
 const SRIVARI_TEMPLES = ['tirumala-main'];
 
@@ -10,8 +10,26 @@ function supportsPush() {
     'PushManager' in window && 'Notification' in window;
 }
 
+function changeSubscription(operation) {
+  return navigator.locks?.request ? navigator.locks.request('tirumala-push-subscription', operation) : operation();
+}
+
 export function canConfigureNotifications() {
   return supportsPush() && Boolean(VAPID_PUBLIC_KEY);
+}
+
+export async function ownedReminderRequest(client, method, params = {}) {
+  const registration = await navigator.serviceWorker?.getRegistration?.();
+  const subscription = await registration?.pushManager.getSubscription();
+  const owner = subscription && await owners.get(subscription.endpoint);
+  if (!owner) throw new Error('Enable Notifications to use background reminders.');
+  const { data, error } = await client.rpc(`${method}_owned_event_reminder${method === 'list' ? 's' : ''}`, {
+    p_endpoint: subscription.endpoint, p_owner_token: owner, ...params,
+  });
+  if (error?.code === 'PT422') throw new Error('Background reminders are unavailable for this event occurrence.');
+  if (error?.code === 'PT429') throw new Error('Reminder limit reached. Cancel an upcoming reminder or try again later.');
+  if (error) throw new Error('Could not reach the reminder service. Please try again.');
+  return data;
 }
 
 function applicationServerKey() {
@@ -53,14 +71,14 @@ export async function subscribeToWebPush(client) {
   const registration = await navigator.serviceWorker.getRegistration();
   if (!registration) await navigator.serviceWorker.register('/sw.js');
   const ready = await navigator.serviceWorker.ready;
-  return savePushSubscription({
+  return changeSubscription(() => savePushSubscription({
     client, manager: ready.pushManager, owners,
     applicationServerKey: applicationServerKey(), temples: SRIVARI_TEMPLES,
-  });
+  }));
 }
 
 export async function unsubscribeFromWebPush(client) {
   if (!supportsPush()) throw new Error('Web Push is unavailable on this browser.');
   const registration = await navigator.serviceWorker.getRegistration();
-  if (registration) await disablePushSubscription({ client, manager: registration.pushManager, owners });
+  if (registration) await changeSubscription(() => disablePushSubscription({ client, manager: registration.pushManager, owners }));
 }

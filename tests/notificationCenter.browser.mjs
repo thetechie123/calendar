@@ -55,7 +55,7 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
     timezoneId: 'America/Los_Angeles', serviceWorkers: 'block',
   });
   context.setDefaultTimeout(8000);
-  const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false };
+  const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false, reminders: new Map() };
   await context.addInitScript(({ theme, permission, legacy, unsupported, fakeEndpoint, legacyEndpoint }) => {
     localStorage.setItem('tirumala_theme_mode_v2', JSON.stringify(theme));
     window.notificationCalls = [];
@@ -133,6 +133,7 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
         assert.equal(input.p_endpoint, fakeEndpoint);
         assert.match(input.p_owner_token, /^[a-f0-9]{64}$/);
         if (push.failRegistration) return route.fulfill({ status: 400, headers, json: { message: 'fixture failure' } });
+        push.owner = input.p_owner_token;
         push.active = true;
         json = { active: true, revision: push.revision, temples: ['tirumala-main'] };
       } else if (rpc === 'change_owned_push_subscription') {
@@ -140,8 +141,23 @@ async function contextFor({ width = 390, theme = 'dark', permission = 'denied', 
         assert.equal(input.p_expected_revision, push.revision);
         assert.equal(input.p_subscribed_temples, null);
         push.active = false;
+        push.reminders.clear();
         push.revision++;
         json = true;
+      } else if (rpc.endsWith('_owned_event_reminder') || rpc === 'list_owned_event_reminders') {
+        const input = request.postDataJSON();
+        assert.equal(input.p_endpoint, fakeEndpoint);
+        assert.equal(input.p_owner_token, push.owner);
+        if (!push.active || push.failReminder) return route.fulfill({ status: 400, headers, json: { message: 'fixture failure' } });
+        if (rpc.startsWith('list')) json = [...push.reminders.values()];
+        else if (rpc.startsWith('cancel')) json = push.reminders.delete(input.p_id) ? 'cancelled' : 'unavailable';
+        else {
+          assert.deepEqual(Object.keys(input).sort(), ['p_day', 'p_endpoint', 'p_event_id', 'p_owner_token']);
+          const id = '00000000-0000-4000-8000-000000000031';
+          json = { id, status: 'pending', eventId: input.p_event_id, eventDate: input.p_day,
+            title: 'January procession', remindAt: '2027-01-04T02:30:00Z' };
+          push.reminders.set(id, json);
+        }
       }
     }
     return route.fulfill({ headers, json });
@@ -241,9 +257,6 @@ try {
   await gear(page).click();
   await dialog.getByText('Notifications On', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('Browser permission', { exact: true }).count(), 0);
-  await dialog.getByRole('button', { name: 'Disable Notifications' }).click();
-  await dialog.getByText('Notifications Off', { exact: true }).waitFor();
-  assert.equal(push.active, false);
   await gear(page).click();
   await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
 
@@ -253,8 +266,17 @@ try {
   await eventModal.waitFor();
   assert.equal(new URL(page.url()).searchParams.get('eventDay'), '2027-01-05');
   assert.equal(await page.getByLabel('Select month').inputValue(), '12');
+  push.failReminder = true;
   await eventModal.getByRole('button', { name: 'Remind Me', exact: true }).click();
-  assert.equal(await page.evaluate(key => Object.hasOwn(JSON.parse(localStorage.getItem(key)), 'fixture-future'), reminderKey), true);
+  await page.getByText('Could not reach the reminder service. Please try again.').waitFor();
+  assert.equal(push.reminders.size, 0);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), reminderKey), null);
+  push.failReminder = false;
+  await page.clock.runFor(650);
+  await eventModal.getByRole('button', { name: 'Remind Me', exact: true }).click();
+  await page.getByText('Background reminder saved.', { exact: true }).waitFor();
+  assert.equal(push.reminders.size, 1);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), reminderKey), null);
   await page.locator('button[aria-label="ఈ వివరాలను మూసివేయండి"]').click();
 
   await bell(page).click();
@@ -262,9 +284,13 @@ try {
   await dialog.getByRole('button', { name: 'Clear history now' }).click();
   await dialog.getByText('No notifications in your history.').waitFor();
   await dialog.getByRole('tab', { name: 'My reminders' }).click();
-  await dialog.getByText('Personal reminders run while this site is open.').waitFor();
   await dialog.getByRole('link', { name: 'January procession' }).waitFor();
-  assert.equal(push.active, false);
+  await dialog.getByText('Background reminder', { exact: true }).waitFor();
+  if (screens) await page.screenshot({ path: resolve(screens, 'background-reminder-390-dark-te.png') });
+  assert.equal(push.active, true);
+  await bell(second).click();
+  await panel(second).getByRole('tab', { name: 'My reminders' }).click();
+  await panel(second).getByRole('link', { name: 'January procession' }).waitFor();
 
   // A newly received local reminder remains visible after clearing earlier entries.
   await page.evaluate(() => {
@@ -276,6 +302,8 @@ try {
   });
   await dialog.getByRole('button', { name: 'Cancel reminder for January procession' }).click();
   await dialog.getByText('No upcoming reminders.').waitFor();
+  await panel(second).getByText('No upcoming reminders.').waitFor();
+  assert.equal(push.reminders.size, 0);
   await dialog.getByRole('tab', { name: /^History/ }).click();
   await dialog.getByText('Reminder delivered earlier', { exact: true }).waitFor();
   push.failFeed = true;
@@ -283,6 +311,10 @@ try {
   await dialog.getByRole('alert').filter({ hasText: 'Could not load announcements' }).waitFor();
   await dialog.getByText('Reminder delivered earlier', { exact: true }).waitFor();
   push.failFeed = false;
+  await gear(page).click();
+  await dialog.getByRole('button', { name: 'Disable Notifications' }).click();
+  await dialog.getByText('Notifications Off', { exact: true }).waitFor();
+  assert.equal(push.active, false);
   await page.reload();
   await bell(page).click();
   await panel(page).getByText('Reminder delivered earlier', { exact: true }).waitFor();

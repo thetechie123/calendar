@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import vm from 'node:vm';
 import { buildEventNotificationPayload } from '../processEventNotifications.mjs';
+import { processDueReminders } from '../processPersonalReminders.mjs';
 import { announcementPushPath } from '../src/utils/announcementLinks.js';
 import { eventNotificationPath, findDailyAlertEvent, formatNotificationTime } from '../src/utils/eventNotifications.js';
 import { canUseEnglishAnnouncementCopy, getNotificationEventTitle } from '../src/utils/notificationCopy.js';
 import { fetchPublicNotifications } from '../src/utils/publicNotifications.js';
+import { savePushSubscription } from '../src/utils/ownedPushSubscription.js';
 import {
   combineNotificationHistory, HISTORY_ENTRY_PREFIX, HISTORY_STATE_PREFIX, persistHistoryState, readHistoryStorage,
 } from '../src/utils/notificationHistory.js';
@@ -308,6 +310,116 @@ test('a push announcement displays with the site closed and opens the intended d
   assert.equal(shown[0][1].renotify, false);
   assert.equal(messages.length, 0);
   assert.equal((await [...records.values()][0].json()).id, 'announcement:' + id);
+});
+
+const reminderJob = {
+  id: notice(31).id, eventId: 'pilgrim-procession', eventDate: '2026-12-21',
+  title: 'Temple procession', expiresAt: new Date(Date.now() + 90_000).toISOString(),
+  subscription: { endpoint: 'https://push.example.test/synthetic', p256dh: 'fixture', auth: 'fixture' },
+};
+
+function reminderQueue(claims, jobs) {
+  const outcomes = [];
+  const client = {
+    async rpc(name, params) {
+      if (name === 'claim_due_event_reminders') return { data: claims };
+      if (name === 'begin_event_reminder_send') return jobs.get(params.p_id);
+      assert.equal(name, 'finish_event_reminder_send');
+      outcomes.push(params);
+      return { data: true };
+    },
+  };
+  return { client, outcomes };
+}
+
+test('an owned reminder reaches a closed-site service worker through a mocked provider', async () => {
+  const worker = await mockServiceWorker({ closedSite: true });
+  const job = { ...reminderJob, titleTe: 'తిరుమల ఊరేగింపు' };
+  const claim = { id: job.id, token: 'fixture-claim' };
+  const { client, outcomes } = reminderQueue([claim], new Map([[job.id, { data: job }]]));
+  const payloads = [];
+  const result = await processDueReminders({ client, siteOrigin: 'https://example.test',
+    send: async (_, subscriber, payload, ttl) => {
+      assert.equal(subscriber, job.subscription);
+      assert(ttl > 0 && ttl <= 90);
+      assert.equal(payload.body, job.title);
+      assert(!JSON.stringify(payload).includes('p256dh'));
+      payloads.push(payload);
+      // Simulate provider acceptance before the browser has displayed anything.
+      return 'accepted';
+    },
+  });
+  assert.deepEqual(result, { claimed: 1, errors: 0 });
+  assert.deepEqual(outcomes, [{ p_id: claim.id, p_token: claim.token, p_outcome: 'accepted' }]);
+  assert.equal(worker.records.size, 0);
+  const [payload] = payloads;
+  await Promise.all([worker.dispatch('push', payload), worker.dispatch('push', payload)]);
+  assert.equal(worker.records.size, 1);
+  assert.equal(worker.writes.length, 1);
+  assert.equal(worker.messages.length, 0);
+  const [, display] = worker.shown[0];
+  assert.equal(display.tag, `reminder:${job.id}`);
+  assert.equal(display.renotify, false);
+  await worker.dispatch('notificationclick', display.data);
+  assert.deepEqual(worker.opened, ['https://example.test/calendar?event=pilgrim-procession&eventDay=2026-12-21']);
+  const entry = await [...worker.records.values()][0].json();
+  assert.equal(entry.id, `reminder:${job.id}`);
+  assert.equal(entry.kind, 'personal');
+  assert.equal(entry.title, job.title);
+  assert.equal(entry.eventDate, job.eventDate);
+  const rejected = await mockServiceWorker({ display: () => { throw new Error('native display rejected'); } });
+  await assert.rejects(rejected.dispatch('push', payload));
+  assert.equal(rejected.records.size, 0);
+});
+
+test('reminder dispatcher isolates jobs and preserves late, failed, retryable and uncertain outcomes', async () => {
+  const cases = [
+    ['cancelled', { data: null }], ['missing', { error: 'fixture outage' }],
+    ['late', { data: { expiresAt: '2020-01-01' } }],
+    ...['retryable', 'failed', 'unknown', 'expired'].map(status => [status, { data: reminderJob }]),
+  ];
+  const { client, outcomes } = reminderQueue(cases.map(([id]) => ({ id, token: id })), new Map(cases));
+  const sends = ['retryable', 'failed', 'unknown', 'expired'];
+  let count = 0;
+  const result = await processDueReminders({ client, siteOrigin: 'https://example.test', send: async () => {
+    const outcome = sends[count++];
+    if (outcome === 'unknown') throw new Error('fixture connection reset');
+    return outcome;
+  } });
+  assert.equal(count, 4);
+  assert.deepEqual(result, { claimed: 7, errors: 1 });
+  assert.deepEqual(Object.fromEntries(outcomes.map(row => [row.p_id, row.p_outcome])), {
+    late: 'expired', retryable: 'retryable', failed: 'failed', unknown: 'unknown', expired: 'expired',
+  });
+});
+
+test('renewing a missing browser endpoint retires the verified old subscription before registering the replacement', async () => {
+  const old = 'https://fcm.googleapis.com/fcm/send/old-fixture';
+  const replacement = 'https://fcm.googleapis.com/fcm/send/replacement-fixture';
+  const tokens = new Map([[old, 'old-device-owner']]);
+  const called = [];
+  const subscription = { toJSON: () => ({ endpoint: replacement, keys: { p256dh: 'synthetic', auth: 'synthetic' } }) };
+  const owners = { list: () => [...tokens.keys()], get: endpoint => tokens.get(endpoint),
+    forget: endpoint => tokens.delete(endpoint), getOrCreate: () => 'replacement-owner' };
+  await savePushSubscription({ owners, temples: ['tirumala-main'], manager: {
+    getSubscription: async () => null, subscribe: async () => subscription,
+  }, client: { async rpc(method, input) {
+    called.push(method);
+    if (method === 'get_owned_push_subscription') {
+      assert.equal(input.p_endpoint, old);
+      assert.equal(input.p_owner_token, 'old-device-owner');
+      return { data: { active: true, revision: 7 } };
+    }
+    if (method === 'change_owned_push_subscription') {
+      assert.equal(input.p_subscribed_temples, null);
+      assert.equal(input.p_expected_revision, 7);
+      return { data: true };
+    }
+    assert.equal(input.p_endpoint, replacement);
+    return { data: { active: true, temples: ['tirumala-main'] } };
+  } } });
+  assert.deepEqual(called, ['get_owned_push_subscription', 'change_owned_push_subscription', 'register_owned_push_subscription']);
+  assert.equal(tokens.has(old), false);
 });
 
 test('service worker records only new structured event pushes and preserves native delivery and cache', async () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { dispatchWebPushNotification, initWebPush, sendClaimedAnnouncement } from "./pushDispatcher.mjs";
+import { dispatchWebPushNotification, initWebPush, sendClaimedPush } from "./pushDispatcher.mjs";
 import { canUseEnglishAnnouncementCopy } from "./src/utils/notificationCopy.js";
 import { announcementPushPath } from "./src/utils/announcementLinks.js";
 
@@ -46,7 +46,7 @@ async function attemptAnnouncement(id) {
     });
     if (advanceError) throw new Error("Could not advance announcement dispatch.");
     if (!recipient) return;
-    outcome = allowedCopy ? await sendClaimedAnnouncement(supabase, recipient, payload) : 'failed';
+    outcome = allowedCopy ? await sendClaimedPush(supabase, recipient, payload) : 'failed';
     previous = recipient.id;
   }
 }

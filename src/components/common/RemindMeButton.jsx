@@ -21,6 +21,7 @@ export default function RemindMeButton({ event, compact = false, className = '' 
   const handleClick = async (e) => {
     e.stopPropagation();
     e.preventDefault();
+    if (animating) return;
     setAnimating(true);
     await toggleReminder();
     setTimeout(() => setAnimating(false), 600);
@@ -43,6 +44,7 @@ export default function RemindMeButton({ event, compact = false, className = '' 
             : 'bg-[#1A1A2E] border border-[#D4AF37]/50 text-[#FFD700] hover:bg-[#D4AF37]/20'
         } ${animating ? 'scale-110' : ''} ${className}`}
         aria-pressed={isReminded}
+        aria-disabled={animating}
         aria-label={label}
       >
         {isReminded ? (
@@ -66,12 +68,13 @@ export default function RemindMeButton({ event, compact = false, className = '' 
           : 'bg-[#1A1A2E] border border-[#D4AF37]/50 text-[#FFD700] hover:bg-[#D4AF37]/20 hover:border-[#FFD700]'
       } ${animating ? 'scale-105' : ''} ${className}`}
       aria-pressed={isReminded}
+      aria-disabled={animating}
       aria-label={label}
     >
       {isReminded ? (
         <>
           <BellRing className={`w-3.5 h-3.5 ${animating ? 'animate-bounce' : ''}`} />
-          <span>Reminded</span>
+          <span>Reminder set</span>
         </>
       ) : (
         <>

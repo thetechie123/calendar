@@ -97,6 +97,16 @@ self.addEventListener('fetch', (event) => {
 // ============================================================
 
 const pendingHistoryWrites = new Set();
+const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+function personalReminderPath(payload) {
+  const event = payload.event;
+  if (!uuidPattern.test(payload.reminderId) || typeof event?.id !== 'string' || !event.id.trim()
+    || event.id.length > 180 || !/^\d{4}-\d{2}-\d{2}$/.test(event.date)) return null;
+  const day = new Date(event.date + 'T00:00:00Z');
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== event.date) return null;
+  return `${self.location.origin}/calendar?event=${encodeURIComponent(event.id)}&eventDay=${event.date}`;
+}
 
 async function recordPushHistory(payload) {
   let entry;
@@ -104,8 +114,9 @@ async function recordPushHistory(payload) {
     && payload.event.id && /^\d{4}-\d{2}-\d{2}$/.test(payload.event.date)) {
     const { id, date } = payload.event;
     entry = { id: 'event:' + date + ':' + id, kind: 'event', eventId: id, eventDate: date };
-  } else if (payload.type === 'admin_announcement' &&
-    /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(payload.announcement?.id)) {
+  } else if (payload.type === 'personal_reminder') {
+    entry = { id: 'reminder:' + payload.reminderId, kind: 'personal', eventId: payload.event.id, eventDate: payload.event.date };
+  } else if (payload.type === 'admin_announcement' && uuidPattern.test(payload.announcement?.id)) {
     const { id, eventId, eventDate } = payload.announcement;
     entry = { id: 'announcement:' + id, kind: 'announcement', eventId, eventDate };
   } else {
@@ -114,7 +125,9 @@ async function recordPushHistory(payload) {
   const { id } = entry;
   if (pendingHistoryWrites.has(id)) return;
   pendingHistoryWrites.add(id);
-  Object.assign(entry, { title: payload.title, body: payload.body, timestamp: Date.now() });
+  const personal = entry.kind === 'personal';
+  Object.assign(entry, { title: personal ? payload.body : payload.title,
+    body: personal ? 'Your scheduled event reminder is due.' : payload.body, timestamp: Date.now() });
   try {
     const cache = await caches.open(PUSH_HISTORY_CACHE);
     const key = new URL('/.notification-history/' + encodeURIComponent(id), self.location.origin).href;
@@ -132,10 +145,13 @@ self.addEventListener('push', (event) => {
 
   try {
     const payload = event.data.json();
+    const personal = payload.type === 'personal_reminder';
+    const personalPath = personal ? personalReminderPath(payload) : null;
+    if (personal && !personalPath) return;
 
     const title = payload.type === 'event_reminder'
       ? '🛕 Tirumala Event Reminder'
-      : payload.title || '🌸 Tirumala Verse Alert';
+      : personal ? 'Tirumala Event Reminder' : payload.title || '🌸 Tirumala Verse Alert';
 
     // Validate and sanitize destination URL (Must be strictly HTTPS)
     let safeUrl = 'https://thetirumalaverse.in/';
@@ -146,16 +162,19 @@ self.addEventListener('push', (event) => {
       }
     }
 
+    if (personal) safeUrl = personalPath;
+    const personalBody = typeof payload.body === 'string' && /[A-Za-z]/.test(payload.body)
+      && !/[^ -~‘’“”–—…₹]/u.test(payload.body) ? payload.body.slice(0, 180) : 'Calendar event';
     const options = {
-      body: payload.body || 'New Tirumala Utsavam update available.',
+      body: personal ? personalBody : payload.body || 'New Tirumala Utsavam update available.',
       icon: payload.icon || '/logo-64.png',
       badge: payload.badge || '/logo-64.png',
       data: {
         url: safeUrl,
         type: payload.type || 'admin_custom'
       },
-      tag: payload.tag || 'tirumala-custom-notification',
-      renotify: payload.type !== 'admin_announcement'
+      tag: personal ? 'reminder:' + payload.reminderId : payload.tag || 'tirumala-custom-notification',
+      renotify: !personal && payload.type !== 'admin_announcement'
     };
 
     event.waitUntil(self.registration.showNotification(title, options).then(() =>

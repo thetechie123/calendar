@@ -60,7 +60,7 @@ export async function readPushHistory(browser) {
     const cache = await browser.caches.open(PUSH_HISTORY_CACHE);
     const results = await Promise.allSettled((await cache.keys()).map(async key => {
       const entry = await (await cache.match(key))?.json();
-      if ((entry?.kind === 'event' || entry?.kind === 'announcement') && typeof entry.id === 'string' &&
+      if (['event', 'announcement', 'personal'].includes(entry?.kind) && typeof entry.id === 'string' &&
         typeof entry.title === 'string' && Number.isFinite(entry.timestamp)) return entry;
     }));
     return results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : []);
