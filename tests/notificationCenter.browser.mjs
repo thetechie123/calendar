@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { readFile, mkdir } from 'node:fs/promises';
-import { extname, resolve, sep } from 'node:path';
+import { readFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { dirname, extname, resolve, sep } from 'node:path';
+import { tmpdir } from 'node:os';
 import { chromium, firefox, webkit } from 'playwright';
 
 const root = resolve(process.argv[2] || 'dist');
@@ -51,8 +52,9 @@ let browser;
 
 async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
   theme = 'dark', permission = 'denied', legacy = false, unsupported = false, dismissPermissionOnce = false,
-  disabledPreference = false, ios = false, standalone = false } = {}) {
-  const context = await browser.newContext({
+  disabledPreference = false, ios = false, standalone = false,
+  openContext = options => browser.newContext(options) } = {}) {
+  const context = await openContext({
     viewport: { width, height },
     timezoneId: 'America/Los_Angeles', serviceWorkers: 'block', hasTouch: ios,
     userAgent: ios ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1' : undefined,
@@ -483,26 +485,39 @@ try {
     }
     await apple.context.close();
   }
-  const offline = await contextFor();
-  const cachedId = '00000000-0000-4000-8000-000000000099';
-  const prepared = await visit(offline.context);
-  await prepared.evaluate(async id => {
-    const key = '/.notification-history/' + encodeURIComponent('announcement:' + id);
-    const cache = await caches.open('tirumala-push-history-v1');
-    await cache.put(key, Response.json({
-      id: 'announcement:' + id, kind: 'announcement', title: 'Previously received announcement',
-      body: 'The preview stored by Web Push.', timestamp: Date.now(),
-    }));
-  }, cachedId);
-  await prepared.close();
-  offline.push.failFeed = true;
-  const recovered = await visit(offline.context, '/calendar?event=removed-event&announcement=' + cachedId);
-  await panel(recovered).getByText('The preview stored by Web Push.', { exact: true }).waitFor();
-  offline.push.failFeed = false;
-  const linked = await visit(offline.context, '/calendar?event=fixture-future&eventDay=2027-01-05&announcement=' + announcements[1].id);
-  await linked.getByRole('button', { name: 'Close event details' }).waitFor();
-  assert.equal(await panel(linked).count(), 0);
-  await offline.context.close();
+  // WebKit's ephemeral context drops Cache Storage after the last tab closes.
+  const temporaryRoot = engine === 'webkit' ? await realpath(tmpdir()) : null;
+  const profile = temporaryRoot && await mkdtemp(resolve(temporaryRoot, 'tirumala-notification-browser-'));
+  let offlineContext;
+  try {
+    const offline = await contextFor({ openContext: async options => {
+      offlineContext = profile
+        ? await browserType.launchPersistentContext(profile, options)
+        : await browser.newContext(options);
+      return offlineContext;
+    } });
+    const cachedId = '00000000-0000-4000-8000-000000000099';
+    const prepared = await visit(offline.context);
+    await prepared.evaluate(async id => {
+      const key = '/.notification-history/' + encodeURIComponent('announcement:' + id);
+      const cache = await caches.open('tirumala-push-history-v1');
+      await cache.put(key, Response.json({
+        id: 'announcement:' + id, kind: 'announcement', title: 'Previously received announcement',
+        body: 'The preview stored by Web Push.', timestamp: Date.now(),
+      }));
+    }, cachedId);
+    await Promise.all(offline.context.pages().map(openPage => openPage.close()));
+    offline.push.failFeed = true;
+    const recovered = await visit(offline.context, '/calendar?event=removed-event&announcement=' + cachedId);
+    await panel(recovered).getByText('The preview stored by Web Push.', { exact: true }).waitFor();
+    offline.push.failFeed = false;
+    const linked = await visit(offline.context, '/calendar?event=fixture-future&eventDay=2027-01-05&announcement=' + announcements[1].id);
+    await linked.getByRole('button', { name: 'Close event details' }).waitFor();
+    assert.equal(await panel(linked).count(), 0);
+  } finally {
+    await offlineContext?.close();
+    if (profile && dirname(profile) === temporaryRoot) await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  }
   console.log('PASS simple notification states, registration retry and announcement links without push');
 } finally {
   await browser?.close();
