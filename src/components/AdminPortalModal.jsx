@@ -321,6 +321,7 @@ const handleLogin = async (e) => {
             <button
               type="button"
               onClick={() => setActiveAdminTab('notifications')}
+              aria-label="Manage notifications"
               className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition-all ${
                 activeAdminTab === 'notifications'
                   ? 'bg-gradient-to-r from-[#FF5722] to-[#FFD700] text-black shadow'
@@ -328,7 +329,7 @@ const handleLogin = async (e) => {
               }`}
             >
               <Bell className="w-3.5 h-3.5" />
-              <span>{lang === 'en' ? 'Push Alerts' : 'పుష్ నోటిఫికేషన్లు'}</span>
+              <span lang="en">Notifications</span>
             </button>
           </div>
         )}
@@ -512,8 +513,8 @@ const handleLogin = async (e) => {
 {/* ADMIN CUSTOM WEB PUSH NOTIFICATION TAB */}
 {isAdminLoggedIn && activeAdminTab === "notifications" && (
   <AdminNotificationManager
-    lang={lang}
     themeMode={themeMode}
+    events={events}
   />
 )}
 

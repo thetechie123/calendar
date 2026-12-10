@@ -93,7 +93,7 @@ export default function MobileSelectedDayEvents({
                       </h3>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <RemindMeButton event={evt} lang={lang} compact />
+                        <RemindMeButton event={evt} compact />
                         <span className={`shrink-0 px-2 py-0.5 rounded text-[9px] font-extrabold uppercase shadow ${statusObj.colorClass}`}>
                           {lang === 'en' ? (statusObj.statusEn || statusObj.status) : statusObj.statusTe}
                         </span>

@@ -21,7 +21,8 @@ export default function CalendarMonthGrid({
   events,
   lang,
   onSelectEvent,
-  selectedTemple
+  selectedTemple,
+  focusDate
 }) {
   const currentIST = useCurrentIST();
   const [activeMonthIndex, setActiveMonthIndex] = useState(
@@ -36,6 +37,14 @@ export default function CalendarMonthGrid({
   useEffect(() => {
     activeIndexRef.current = activeMonthIndex;
   }, [activeMonthIndex]);
+
+  useEffect(() => {
+    if (!focusDate) return;
+    const index = MONTHS_LIST.findIndex(({ year, month }) => focusDate.startsWith(getMonthPrefix(year, month)));
+    if (index < 0) return;
+    setActiveMonthIndex(index);
+    setSelectedDate(focusDate);
+  }, [focusDate]);
 
   const activeMonth = MONTHS_LIST[activeMonthIndex];
 

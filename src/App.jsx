@@ -5,8 +5,15 @@ import useTheme from "./hooks/useTheme";
 import useLocalStorage from "./hooks/usePersistentState";
 import useCurrentIST from "./hooks/useCurrentIST";
 import { projectVaikunthaDay } from "./utils/calendarMonthUtils";
-import { useEventReminderScheduler } from "./hooks/useRemindMe";
-import { findDailyAlertEvent } from "./utils/eventNotifications";
+import { RemindersContext, useEventReminderScheduler, usePersonalReminders } from "./hooks/useRemindMe";
+import { eventNotificationPath, findDailyAlertEvent, isCalendarDate } from "./utils/eventNotifications";
+import useNotificationHistory from './hooks/useNotificationHistory';
+import useNotificationSettings from './hooks/useNotificationSettings';
+import NotificationCenter from './components/layout/NotificationCenter';
+import { recordNotification } from './utils/notificationHistory.js';
+import { getNotificationEventTitle } from './utils/notificationCopy.js';
+import { isAnnouncementId } from './utils/announcementLinks.js';
+import { toast } from './utils/toast.js';
 import { STORAGE_KEYS } from "./config/storageKeys";
 import { APP_CONFIG } from "./config/appConfig";
 import React, { useState, useEffect, useMemo, useRef, lazy, Suspense } from 'react';
@@ -182,7 +189,7 @@ export default function App() {
       const slug = getFestivalSlugFromPath(window.location.pathname);
       setActiveTabState(currentTab);
       setFestivalSlug(slug);
-      setCurrentPath(window.location.pathname);
+      setCurrentPath(window.location.pathname + window.location.search);
 
       // Deep linking support when navigating browser history
       try {
@@ -190,7 +197,7 @@ export default function App() {
         const eventId = searchParams.get('event');
         if (eventId && Array.isArray(eventsListRef.current) && eventsListRef.current.length > 0) {
           const matched = eventsListRef.current.find(e => e && String(e.id) === String(eventId));
-          if (matched) setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
+          if (matched) setSelectedEventModal(eventOnCalendarDay(matched, searchParams.get('eventDay')));
         } else if (!eventId) {
           setSelectedEventModal(null);
         }
@@ -255,7 +262,7 @@ export default function App() {
       if (eventId) {
         const matched = eventsList.find(e => e && String(e.id) === String(eventId));
         if (matched) {
-          setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
+          setSelectedEventModal(eventOnCalendarDay(matched, searchParams.get('eventDay')));
         } else if (!eventsCloudReady) {
           return;
         }
@@ -291,14 +298,30 @@ export default function App() {
     saveStoredFeedback(feedbackList);
   }, [feedbackList]);
 
-  // Existing opt-in for the daily alert
-  const [notificationsEnabled] = useState(() => {
-    try {
-      return localStorage.getItem('tirumala_notifications_enabled') === 'true';
-    } catch {
-      return false;
+  const [notificationOpen, setNotificationOpen] = useState(false);
+  const [announcementTarget, setAnnouncementTarget] = useState(null);
+  const desktopBellRef = useRef(null);
+  const triggerRef = useRef(null);
+  const notificationHistory = useNotificationHistory(notificationOpen, announcementTarget);
+  const notificationSettings = useNotificationSettings(notificationOpen);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get('announcement');
+    const eventId = params.get('event');
+    if (!isAnnouncementId(id)) {
+      setAnnouncementTarget(null);
+      return;
     }
-  });
+    if (eventId && !eventsCloudReady) return;
+    if (eventId && eventsList.some(event => String(event.id) === eventId)) {
+      setAnnouncementTarget(null);
+      setNotificationOpen(false);
+      return;
+    }
+    setAnnouncementTarget(id);
+    setNotificationOpen(true);
+  }, [currentPath, eventsCloudReady, eventsList]);
 
   // TTD YouTube Live Stream State (Default to Official SVBC/TTD Live Link)
   const DEFAULT_TTD_LIVE_URL = 'https://www.youtube.com/live/Z6nHz5CU10I?si=s15-FIsreA6ltSQl';
@@ -504,31 +527,84 @@ export default function App() {
 
   const latestSelectedEvent = selectedEventModal && safeEventsList.find(event => event.id === selectedEventModal.id);
 
-  useEventReminderScheduler(safeEventsList, eventsCloudReady);
+  const personalReminders = usePersonalReminders(safeEventsList, notificationSettings, notificationOpen);
+  useEventReminderScheduler(safeEventsList, eventsCloudReady, personalReminders.server);
+  const dailyAlert = eventsCloudReady ? findDailyAlertEvent(safeEventsList) : null;
+  const nativeDailyDate = useRef(null);
+  const notificationDay = new URLSearchParams(window.location.search).get('eventDay');
+  const calendarFocusDate = isCalendarDate(notificationDay) ? notificationDay : null;
+
+  const dismissNotifications = () => {
+    setNotificationOpen(false);
+    if (announcementTarget) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('announcement');
+      url.searchParams.delete('event');
+      url.searchParams.delete('eventDay');
+      window.history.replaceState(window.history.state, '', url);
+      setAnnouncementTarget(null);
+    }
+    const trigger = triggerRef.current?.getBoundingClientRect().width ? triggerRef.current :
+      [...document.querySelectorAll('[data-notification-bell]')].find(button => button.getBoundingClientRect().width);
+    trigger?.focus();
+  };
+
+  const openNotificationEvent = (entry, path) => {
+    setNotificationOpen(false);
+    const event = safeEventsList.find(item => String(item.id) === (entry.eventId ?? entry.id));
+    setSelectedTemple('all');
+    handleNavigatePath(path);
+    if (event) setSelectedEventModal(eventOnCalendarDay(event, entry.eventDate));
+    else toast.info('The event is no longer available.');
+  };
 
   useEffect(() => {
-    if (!eventsCloudReady || !notificationsEnabled || !('serviceWorker' in navigator)
+    if (!dailyAlert) return;
+    const entry = {
+      id: `daily:${todayStr}`, kind: 'daily', title: getNotificationEventTitle(dailyAlert),
+      body: 'Taking place today at Tirumala Temple.',
+      eventId: String(dailyAlert.id), eventDate: todayStr, timestamp: Date.now(),
+    };
+    recordNotification(entry);
+
+    if (!notificationSettings.dailyEnabled || !('serviceWorker' in navigator)
       || !('Notification' in window) || Notification.permission !== 'granted') return;
 
     let cancelled = false;
+    const alreadyShown = () => {
+      if (nativeDailyDate.current === todayStr) return true;
+      try {
+        return localStorage.getItem('tirumala_last_notified_date') === todayStr;
+      } catch {
+        return false;
+      }
+    };
     const showTodayNotification = async () => {
-      if (localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
+      if (alreadyShown()) return;
       const registration = await navigator.serviceWorker.ready;
-      const event = findDailyAlertEvent(safeEventsList);
-      if (cancelled || !event || localStorage.getItem('tirumala_last_notified_date') === todayStr) return;
-
-      await registration.showNotification('🌸 Today Tirumala Utsavam Alert!', {
-        body: event.title + ' is taking place today at Tirumala Tirupati temples! Tap to view details.',
-        icon: '/logo-64.png',
-        badge: '/logo-64.png',
-        data: { url: 'https://thetirumalaverse.in/' },
-        tag: 'tirumala-daily-' + todayStr
-      });
-      localStorage.setItem('tirumala_last_notified_date', todayStr);
+      if (cancelled || alreadyShown()) return;
+      nativeDailyDate.current = todayStr;
+      try {
+        await registration.showNotification('🌸 Today Tirumala Utsavam Alert!', {
+          body: entry.title + ' is taking place today at Tirumala Temple. Tap to view details.',
+          icon: '/logo-64.png',
+          badge: '/logo-64.png',
+          data: { url: new URL(eventNotificationPath(entry.eventId, todayStr), 'https://thetirumalaverse.in').href },
+          tag: 'tirumala-daily-' + todayStr,
+        });
+      } catch (error) {
+        if (nativeDailyDate.current === todayStr) nativeDailyDate.current = null;
+        throw error;
+      }
+      try {
+        localStorage.setItem('tirumala_last_notified_date', todayStr);
+      } catch {
+        // The in-memory date still prevents repeat displays in this tab.
+      }
     };
     showTodayNotification().catch(error => console.warn('Could not show daily Utsavam notification:', error));
     return () => { cancelled = true; };
-  }, [eventsCloudReady, notificationsEnabled, safeEventsList, todayStr]);
+  }, [dailyAlert, notificationSettings.dailyEnabled, todayStr]);
 
   // Feedback Handlers
   const handleAddFeedback = (newFeedback) => {
@@ -578,6 +654,7 @@ export default function App() {
   }
 
   return (
+    <RemindersContext.Provider value={personalReminders}>
     <div className="min-h-screen flex flex-col transition-colors duration-300">
       
       {/* SEAMLESS ADMIN TOP BAR */}
@@ -614,7 +691,20 @@ export default function App() {
         onOpenLogoModal={() => setIsLogoModalOpen(true)}
         ttdLiveUrl={ttdLiveUrl}
         onOpenLiveStream={() => setIsLiveStreamModalOpen(true)}
+        notificationBell={{
+          unreadCount: notificationHistory.unreadCount,
+          open: notificationOpen,
+          desktopRef: desktopBellRef,
+          onOpen: trigger => { triggerRef.current = trigger; setNotificationOpen(true); },
+        }}
       />
+      {notificationOpen && (
+        <NotificationCenter history={notificationHistory} settings={notificationSettings}
+          personalReminders={personalReminders} desktopBellRef={desktopBellRef}
+          announcementId={announcementTarget}
+          onDismiss={dismissNotifications} onEvent={openNotificationEvent}
+        />
+      )}
 
       {/* Main Content Area */}
       <main className="flex-grow container py-4">
@@ -641,6 +731,7 @@ export default function App() {
                 onDeleteEvent={handleDeleteEvent}
                 onOpenAddEvent={handleOpenAddEventModal}
                 onNavigate={handleNavigatePath}
+                focusDate={calendarFocusDate}
               />
             </div>
           )}
@@ -725,7 +816,7 @@ export default function App() {
       {selectedEventModal && (
         <Suspense fallback={null}>
           <EventDetailModal
-            event={projectVaikunthaDay(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
+            event={eventOnCalendarDay(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
             onClose={() => {
               setSelectedEventModal(null);
               try {
@@ -733,6 +824,7 @@ export default function App() {
                   const searchParams = new URLSearchParams(window.location.search);
                   searchParams.delete('event');
                   searchParams.delete('eventDay');
+                  searchParams.delete('announcement');
                   const remaining = searchParams.toString();
                   const newUrl = window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash;
                   window.history.replaceState(window.history.state, '', newUrl);
@@ -807,5 +899,13 @@ export default function App() {
       {/* Global Toast Notifications Container */}
       <ToastContainer themeMode={themeMode} />
     </div>
+    </RemindersContext.Provider>
   );
+}
+
+function eventOnCalendarDay(event, day) {
+  if (!isCalendarDate(day) || day < event.startDate || day > (event.endDate || event.startDate)) {
+    return projectVaikunthaDay(event);
+  }
+  return { ...projectVaikunthaDay(event, day), calendarDate: day };
 }

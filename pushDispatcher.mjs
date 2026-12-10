@@ -30,7 +30,7 @@ export function canSendToSubscription({ endpoint, p256dh, auth }) {
   }
 }
 
-async function initWebPush() {
+export async function initWebPush() {
   if (isVapidConfigured) return true;
 
   if (!VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
@@ -63,6 +63,43 @@ async function initWebPush() {
     console.warn("[PUSH MODULE WARNING] web-push library or VAPID keys unconfigured:", err.message);
     return false;
   }
+}
+
+export async function sendClaimedPush(supabase, sub, payload, ttl) {
+  if (!canSendToSubscription(sub)) return 'failed';
+
+  let outcome;
+  let metadata;
+  try {
+    await sendPush(sub, payload, ttl);
+    outcome = 'accepted';
+    metadata = { last_success_at: new Date().toISOString(), failure_count: 0 };
+  } catch (error) {
+    const status = error.statusCode;
+    if (status === 404 || status === 410) {
+      outcome = 'expired';
+      metadata = { is_active: false, updated_at: new Date().toISOString() };
+    } else {
+      // HTTP 429 is a definite refusal. A timeout or upstream error may hide acceptance.
+      outcome = status === 429 ? 'retryable' : status >= 400 && status < 500 ? 'failed' : 'unknown';
+      metadata = { failure_count: (sub.failure_count || 0) + 1 };
+    }
+  }
+
+  try {
+    await supabase.from('push_subscriptions').update(metadata).eq('id', sub.id);
+  } catch {
+    // Delivery outcome comes from the provider, independently of subscriber metadata.
+  }
+  return outcome;
+}
+
+function sendPush(sub, payload, ttl) {
+  return webpush.sendNotification(
+    { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+    JSON.stringify(payload),
+    { timeout: 10000, ...(ttl == null ? {} : { TTL: ttl }) }
+  );
 }
 
 export async function dispatchWebPushNotification({
@@ -179,20 +216,8 @@ export async function dispatchWebPushNotification({
         continue;
       }
 
-      const pushSubscriptionObj = {
-        endpoint: sub.endpoint,
-        keys: {
-          p256dh: sub.p256dh,
-          auth: sub.auth,
-        },
-      };
-
       try {
-        await webpush.sendNotification(
-          pushSubscriptionObj,
-          JSON.stringify(payload),
-          { timeout: 10000 }
-        );
+        await sendPush(sub, payload);
 
         sentCount++;
 

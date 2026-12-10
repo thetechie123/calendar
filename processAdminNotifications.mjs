@@ -1,5 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
-import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
+import { dispatchWebPushNotification, initWebPush, sendClaimedPush } from "./pushDispatcher.mjs";
+import { canUseEnglishAnnouncementCopy } from "./src/utils/notificationCopy.js";
+import { announcementPushPath } from "./src/utils/announcementLinks.js";
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
 const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -12,6 +15,41 @@ if (!supabaseUrl || !supabaseServiceRoleKey) {
 }
 
 const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+const ANNOUNCEMENT_BATCH_SIZE = 250;
+
+async function attemptAnnouncement(id) {
+  if (!await initWebPush()) {
+    console.warn(`[ADMIN PUSH] Announcement ${id} remains queued until Web Push is configured.`);
+    return;
+  }
+  const token = randomUUID();
+  const { data: announcement, error } = await supabase.rpc("begin_announcement_dispatch", { p_id: id, p_token: token });
+  if (error) throw new Error("Could not claim announcement dispatch.");
+  if (!announcement) return;
+
+  const payload = {
+    title: announcement.title,
+    body: announcement.body.length > 240 ? announcement.body.slice(0, 239) + '…' : announcement.body,
+    url: new URL(announcementPushPath(announcement), "https://thetirumalaverse.in").href,
+    icon: "/logo-64.png",
+    type: "admin_announcement",
+    tag: `announcement-${announcement.id}`,
+    announcement: { id: announcement.id, eventId: announcement.event_id, eventDate: announcement.event_date },
+  };
+  const allowedCopy = canUseEnglishAnnouncementCopy(announcement.title) && canUseEnglishAnnouncementCopy(announcement.body);
+  let previous = null;
+  let outcome = null;
+  for (let index = 0; index <= ANNOUNCEMENT_BATCH_SIZE; index++) {
+    const { data: recipient, error: advanceError } = await supabase.rpc("advance_announcement_dispatch", {
+      p_id: id, p_token: token, p_subscription_id: previous, p_outcome: outcome,
+      p_continue: index < ANNOUNCEMENT_BATCH_SIZE,
+    });
+    if (advanceError) throw new Error("Could not advance announcement dispatch.");
+    if (!recipient) return;
+    outcome = allowedCopy ? await sendClaimedPush(supabase, recipient, payload) : 'failed';
+    previous = recipient.id;
+  }
+}
 
 export async function processPendingAdminNotifications() {
   console.log(
@@ -21,8 +59,8 @@ export async function processPendingAdminNotifications() {
   try {
     const { data: pendingNotifs, error: fetchErr } = await supabase
       .from("admin_custom_notifications")
-      .select("id, title, body, url")
-      .eq("status", "pending")
+      .select("id, title, body, url, announcement_id")
+      .or(`status.eq.pending,and(announcement_id.not.is.null,status.eq.dispatching,lease_until.lte.${new Date().toISOString()})`)
       .order("created_at", { ascending: true })
       .limit(10);
 
@@ -44,6 +82,15 @@ export async function processPendingAdminNotifications() {
     );
 
     for (const notif of pendingNotifs) {
+      if (notif.announcement_id) {
+        try {
+          await attemptAnnouncement(notif.id);
+        } catch {
+          console.error(`[ADMIN PUSH] Announcement ${notif.id} paused. Its lease allows safe recovery.`);
+        }
+        continue;
+      }
+
       // 1. Atomically claim notification row to prevent duplicate worker processing
       const { data: claimed, error: claimErr } = await supabase.rpc(
         "claim_admin_notification",
@@ -62,6 +109,16 @@ export async function processPendingAdminNotifications() {
         console.log(
           `[ADMIN PUSH] Notification ${notif.id} already claimed by another process. Skipping.`
         );
+        continue;
+      }
+
+      if (!canUseEnglishAnnouncementCopy(notif.title) || !canUseEnglishAnnouncementCopy(notif.body)) {
+        const { error } = await supabase
+          .from("admin_custom_notifications")
+          .update({ status: "failed" })
+          .eq("id", notif.id);
+        if (error) console.error(`[ADMIN PUSH ERROR] Could not mark notification ${notif.id} as failed.`);
+        else console.warn(`[ADMIN PUSH] Notification ${notif.id} failed the English copy check.`);
         continue;
       }
 

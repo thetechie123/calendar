@@ -1,13 +1,26 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Clock as ClockIcon,
-  Globe,
+  Bell,
   Lock,
   Sun,
   Moon,
   BookOpen
 } from 'lucide-react';
 import { isModifiedClick } from '../utils/navigation';
+
+function NotificationBell({ unreadCount, open, onOpen, buttonRef }) {
+  return (
+    <button type="button" ref={buttonRef} className="notification-bell" data-notification-bell
+      lang="en" aria-label={unreadCount ? `Notifications, ${unreadCount} unread` : 'Notifications'}
+      aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? 'notification-center' : undefined}
+      onClick={event => onOpen(event.currentTarget)}
+    >
+      <Bell aria-hidden="true" size={17} />
+      {unreadCount > 0 && <span aria-hidden="true">{unreadCount > 99 ? '99+' : unreadCount}</span>}
+    </button>
+  );
+}
 
 export default function Header({ 
   activeTab, 
@@ -20,8 +33,7 @@ export default function Header({
   onOpenAdmin,
   onOpenLogoModal,
   isAdminLoggedIn,
-  notificationsEnabled,
-  onToggleNotifications,
+  notificationBell,
   ttdLiveUrl,
   onOpenLiveStream,
   onNavigatePath,
@@ -125,9 +137,9 @@ export default function Header({
               </span>
             )}
 
-            {/* DESKTOP TTD YOUTUBE LIVE STREAM BUTTON (≥640px ONLY) */}
+            {/* Desktop TTD Live and notification controls */}
             {ttdLiveUrl && (
-              <div className="hidden sm:block shrink-0">
+              <div className="hidden md:block shrink-0">
                 <button
                   onClick={onOpenLiveStream}
                   className="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-extrabold flex items-center gap-1 shadow-lg shrink-0"
@@ -137,6 +149,9 @@ export default function Header({
                 </button>
               </div>
             )}
+            <div className="hidden md:flex">
+              <NotificationBell {...notificationBell} buttonRef={notificationBell.desktopRef} />
+            </div>
 
             {/* Dark / Light Mode Toggle */}
             <button
@@ -167,42 +182,29 @@ export default function Header({
               onClick={() => onOpenAdmin('feedback-inbox')}
               className="w-[30px] h-[30px] sm:w-auto sm:h-auto p-1 sm:px-2.5 sm:py-1 rounded-lg bg-[#FF5722]/20 border border-[#FF5722]/50 text-[#FF5722] hover:bg-[#FF5722]/30 text-xs font-extrabold flex items-center justify-center gap-1 transition-colors shadow-sm"
               title="Admin Login"
+              aria-label="Admin Login"
             >
-              <Lock className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{lang === 'en' ? 'Admin' : 'అడ్మిన్'}</span>
+              <Lock aria-hidden="true" className="w-3.5 h-3.5" />
             </button>
 
             {/* Language Toggle */}
             <button
               onClick={() => setLang(lang === 'en' ? 'te' : 'en')}
+              aria-label={lang === 'en' ? 'Switch to Telugu' : 'Switch to English'}
               className="px-1.5 py-0.5 sm:px-2 sm:py-1 rounded-full border border-[#D4AF37]/50 bg-[#141923] text-[#FFD700] text-[11px] sm:text-xs font-extrabold flex items-center gap-1 hover:bg-[#D4AF37]/20 transition-colors shadow-sm shrink-0"
             >
-              <Globe className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#FFD700]" />
               <span>{lang === 'en' ? 'TE' : 'EN'}</span>
             </button>
           </div>
         </div>
 
-        {/* MOBILE TTD YOUTUBE LIVE UTILITY ROW (<640px ONLY) */}
-        {ttdLiveUrl && (
-          <div className="sm:hidden flex items-center justify-end pt-0.5">
-            <button
-              onClick={onOpenLiveStream}
-              className="px-2.5 py-0.5 rounded-full bg-red-950/70 border border-red-500/40 text-red-400 text-[10px] font-extrabold flex items-center gap-1 hover:bg-red-900/60 transition-colors shadow-sm"
-              title="Watch TTD Daily YouTube Live Stream"
-            >
-              <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
-              <span>{lang === 'en' ? 'TTD Live' : 'TTD లైవ్'}</span>
-            </button>
-          </div>
-        )}
-
         {/* BOTTOM ROW: Smooth Scrolling Navigation Tabs */}
-        <div className="relative max-w-full">
+        <div className="flex items-center gap-1.5 max-w-full">
+          <div className="relative min-w-0 flex-1">
           <nav
             ref={navRef}
             onScroll={checkNavScroll}
-            className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto sm:overflow-visible no-scrollbar py-0.5 max-w-full"
+            className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto md:overflow-visible no-scrollbar py-0.5 max-w-full"
           >
             <a
               ref={el => (tabRefs.current['calendar-page'] = el)}
@@ -286,9 +288,22 @@ export default function Header({
           {/* Subtle Mobile Right-Edge Fade Scroll Indicator */}
           {showRightFade && (
             <div
-              className="sm:hidden absolute top-0 right-0 bottom-0 w-8 pointer-events-none z-10 bg-gradient-to-l from-[#0B0E14] [.light-theme_&]:from-white to-transparent transition-opacity duration-300"
+              className="md:hidden absolute top-0 right-0 bottom-0 w-5 pointer-events-none z-10 bg-gradient-to-l from-[#0B0E14] [.light-theme_&]:from-white to-transparent"
             />
           )}
+          </div>
+          <div className="flex shrink-0 items-center gap-1 md:hidden">
+            {ttdLiveUrl && (
+              <button type="button" onClick={onOpenLiveStream}
+                className="px-1.5 py-1 rounded-full bg-red-950/70 border border-red-500/40 text-red-400 text-[10px] font-extrabold flex items-center gap-1"
+                title="Watch TTD Daily YouTube Live Stream"
+              >
+                <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-red-500" />
+                <span>{lang === 'en' ? 'TTD Live' : 'TTD లైవ్'}</span>
+              </button>
+            )}
+            <NotificationBell {...notificationBell} />
+          </div>
         </div>
 
       </div>

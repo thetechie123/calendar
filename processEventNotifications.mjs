@@ -9,6 +9,8 @@ import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
 import { isRetiredEvent } from './src/utils/retiredEvents.js';
+import { eventNotificationPath } from './src/utils/eventNotifications.js';
+import { getNotificationEventTitle } from './src/utils/notificationCopy.js';
 
 export const ELIGIBLE_TEMPLES = ["tirumala-main"];
 
@@ -170,6 +172,24 @@ export function formatTime12Hr(timeStr) {
   return `${h}:${m} ${ampm}`;
 }
 
+export function buildEventNotificationPayload(event) {
+  const title = getNotificationEventTitle(event);
+  const body = event.start_time
+    ? `"${title}" begins in 30 minutes at ${formatTime12Hr(event.start_time)} IST.`
+    : `Today's event at Tirumala Temple: "${title}".`;
+  const eventId = String(event.id);
+  return {
+    title: "🛕 Tirumala Event Reminder",
+    body,
+    icon: "/logo-64.png",
+    badge: "/logo-64.png",
+    url: new URL(eventNotificationPath(eventId, event.start_date) || "/", "https://thetirumalaverse.in").href,
+    tag: `event-${eventId}`,
+    type: "event_reminder",
+    event: { id: eventId, date: event.start_date },
+  };
+}
+
 /**
  * Main Single-Run Event Notification Dispatch Process
  */
@@ -194,7 +214,7 @@ export async function processEventNotifications(overrideNowDate = null) {
   // Query database strictly for active, eligible events of eligible temples on/near current date
   const { data: events, error: fetchErr } = await supabase
     .from("events")
-    .select("id, title, title_te, temple_id, start_date, start_time, notification_eligible, is_cancelled, vahanam")
+    .select("id, title, temple_id, start_date, start_time, notification_eligible, is_cancelled, vahanam")
     .in("temple_id", ELIGIBLE_TEMPLES)
     .eq("notification_eligible", true)
     .eq("start_date", nowIST.dateStr);
@@ -225,29 +245,7 @@ export async function processEventNotifications(overrideNowDate = null) {
 
     dueEventsCount++;
 
-    const isTirumala = ev.temple_id === "tirumala-main";
-    const templeNameEn = isTirumala ? "Tirumala Temple" : "Sri Padmavathi Ammavari Temple, Tiruchanur";
-
-    const titleEn = isTirumala ? "🛕 Tirumala Event Reminder" : "🌺 Tiruchanur Event Reminder";
-    const titleTe = isTirumala ? "తిరుమల శ్రీవారి ఉత్సవ సమాచారం" : "తిరుచానూరు అమ్మవారి ఉత్సవ సమాచారం";
-
-    let bodyEn = "";
-    if (ev.start_time) {
-      const formattedTime = formatTime12Hr(ev.start_time);
-      bodyEn = `"${ev.title}" begins in 30 minutes at ${formattedTime}.`;
-    } else {
-      bodyEn = `Today's event at ${templeNameEn}: "${ev.title}".`;
-    }
-
-    const payload = {
-      title: ev.title_te ? `${titleEn} | ${titleTe}` : titleEn,
-      body: bodyEn,
-      icon: "/logo-64.png",
-      badge: "/logo-64.png",
-      url: "https://thetirumalaverse.in/",
-      tag: `event-${ev.id}`,
-      type: "event_reminder",
-    };
+    const payload = buildEventNotificationPayload(ev);
 
     console.log(
       `[DISPATCHING] Event ${ev.id} (${ev.temple_id}): "${ev.title}" | Type: ${evalResult.notificationType} | Key: ${evalResult.entityId}`
