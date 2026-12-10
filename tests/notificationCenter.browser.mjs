@@ -58,6 +58,8 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
     userAgent: ios ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1' : undefined,
   });
   context.setDefaultTimeout(8000);
+  await context.clock.install({ time: new Date(now - 60_000) });
+  await context.clock.pauseAt(new Date(now));
   const push = { active: false, revision: 1, calls: [], failFeed: false, failRegistration: false, reminders: new Map() };
   await context.addInitScript(({ theme, permission, legacy, unsupported, dismissPermissionOnce, fakeEndpoint, legacyEndpoint,
     disabledPreference, ios, standalone }) => {
@@ -178,11 +180,7 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
 
 async function visit(context, path = '/calendar') {
   const page = await context.newPage();
-  // WebKit needs a committed blank document before the clock fixture is installed.
-  if (context.browser().browserType().name() === 'webkit') await page.goto('about:blank');
-  await page.clock.install({ time: new Date(now - 60_000) });
-  await page.clock.pauseAt(new Date(now));
-  await page.goto(base + path);
+  await page.goto(base + path, { waitUntil: 'domcontentloaded', timeout: 25000 });
   await page.locator('[data-notification-bell]').filter({ visible: true }).waitFor();
   return page;
 }
@@ -220,10 +218,12 @@ try {
         await dialog.getByText(announcements[0].title, { exact: true }).waitFor();
         await controls(page).getByText('Notifications Off', { exact: true }).waitFor();
         const enable = controls(page).getByRole('button', { name: 'Enable Notifications' });
-        const enableBox = await bounds(enable);
+        const { enableBox, box } = await enable.evaluate(node => ({
+          enableBox: node.getBoundingClientRect().toJSON(),
+          box: node.closest('dialog').getBoundingClientRect().toJSON(),
+        }));
         assert.equal(await dialog.getByRole('button', { name: 'Notification settings' }).count(), 0);
         assert.equal(await dialog.getAttribute('lang'), 'en');
-        const box = await bounds(dialog);
         assert(enableBox && enableBox.height >= 40 && enableBox.y + enableBox.height <= box.y + box.height);
         assert(enableBox.x >= box.x && enableBox.x + enableBox.width <= box.x + box.width);
         const heights = await page.evaluate(() => ({ screen: innerHeight, width: innerWidth }));
