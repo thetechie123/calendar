@@ -160,7 +160,8 @@ if (
       headers: {
         'Content-Type': 'application/json',
         'apikey': config.apiKey || '',
-        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : ''
+        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : '',
+        ...(config.schema !== 'public' && { 'Accept-Profile': config.schema })
       }
     });
 

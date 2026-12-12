@@ -25,7 +25,8 @@ export async function pullGlossaryFromCloud() {
       headers: {
         apikey: config.apiKey,
         Authorization: `Bearer ${config.apiKey}`,
-        "Content-Type": "application/json"
+        "Content-Type": "application/json",
+        ...(config.schema !== "public" && { "Accept-Profile": config.schema })
       }
     });
 

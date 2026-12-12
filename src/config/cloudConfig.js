@@ -1,6 +1,11 @@
+const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL?.trim();
+
+export const SUPABASE_DB_SCHEMA = import.meta.env?.VITE_SUPABASE_DB_SCHEMA?.trim() || "public";
+
 export const CLOUD_CONFIG = {
-  endpointUrl: "https://rjdltvopbejhvbheindb.supabase.co/rest/v1",
-  apiKey: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InJqZGx0dm9wYmVqaHZiaGVpbmRiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODU3MzcwOTMsImV4cCI6MjEwMTMxMzA5M30.yt0YK-rBYsaEYPtVjA0R1eyiGbXCPO6PQEro72aUrXU",
+  endpointUrl: supabaseUrl ? supabaseUrl.replace(/\/$/, "") + "/rest/v1" : "",
+  apiKey: import.meta.env?.VITE_SUPABASE_ANON_KEY?.trim() || "",
+  schema: SUPABASE_DB_SCHEMA,
   autoSync: true,
   provider: "supabase_rest"
 };

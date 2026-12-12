@@ -123,7 +123,7 @@ async function contextFor({ width = 390, height = width < 768 ? 844 : 920,
     const request = route.request();
     const url = new URL(request.url());
     if (url.origin === base) return route.continue();
-    if (url.hostname !== 'notification-fixture.supabase.co' && url.pathname !== '/rest/v1/events') return route.abort();
+    if (url.origin !== 'https://notification-fixture.supabase.co') return route.abort();
     const headers = {
       'access-control-allow-origin': '*',
       'access-control-allow-headers': 'authorization,apikey,content-type,x-client-info,accept-profile,content-profile',
