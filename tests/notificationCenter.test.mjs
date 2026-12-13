@@ -284,13 +284,54 @@ test('announcement worker sends through the push service and reports refusal and
   ], { timeout: 10_000 });
 });
 
+test('scheduler CLI reports an unavailable database instead of a successful exit', async () => {
+  const fixture = `
+    import assert from 'node:assert/strict';
+    process.env.VITE_SUPABASE_URL = 'https://scheduler-fixture.invalid';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-service-key';
+    let requests = 0;
+    globalThis.fetch = async input => {
+      assert.equal(new URL(input).origin, 'https://scheduler-fixture.invalid');
+      requests++;
+      return Response.json({ message: 'Synthetic database outage' }, { status: 503 });
+    };
+    process.on('exit', () => assert(requests > 0));
+  `;
+  for (const filename of ['processEventNotifications.mjs', 'processAdminNotifications.mjs']) {
+    await assert.rejects(promisify(execFile)(process.execPath, [
+      '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
+      fileURLToPath(new URL('../' + filename, import.meta.url)),
+    ], { timeout: 15_000 }), error => error.code === 1 && error.stderr.includes('Synthetic database outage'));
+  }
+});
+
+test('a missing VAPID key leaves administrator jobs queued and fails the worker run', async () => {
+  const fixture = `
+    import assert from 'node:assert/strict';
+    process.env.VITE_SUPABASE_URL = 'https://scheduler-fixture.invalid';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-service-key';
+    for (const key of ['VAPID_PRIVATE_KEY', 'VAPID_PUBLIC_KEY', 'VITE_VAPID_PUBLIC_KEY']) delete process.env[key];
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://scheduler-fixture.invalid');
+      assert.equal(url.pathname, '/rest/v1/admin_custom_notifications');
+      assert.equal(init.method, 'GET');
+      return Response.json([{ id: 'job' }]);
+    };
+  `;
+  await assert.rejects(promisify(execFile)(process.execPath, [
+    '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
+    fileURLToPath(new URL('../processAdminNotifications.mjs', import.meta.url)),
+  ], { timeout: 10_000 }), error => error.code === 1 && error.stderr.includes('Outbox remains queued'));
+});
+
 const eventPush = {
   type: 'event_reminder', title: 'Tirumala Event Reminder | తిరుమల', body: 'The event begins soon.',
   event: { id: 'fixture', date: '2026-12-09' },
   url: 'https://example.test/calendar?event=fixture&eventDay=2026-12-09',
 };
 
-async function mockServiceWorker({ display, beforeSave, closedSite = false } = {}) {
+async function mockServiceWorker({ display, beforeSave, closedSite = false, origin = 'https://example.test' } = {}) {
   const source = await readFile(new URL('../public/sw.js', import.meta.url), 'utf8');
   const handlers = new Map();
   const records = new Map();
@@ -323,7 +364,7 @@ async function mockServiceWorker({ display, beforeSave, closedSite = false } = {
       },
     },
     self: {
-      location: { origin: 'https://example.test' },
+      location: { origin },
       addEventListener: (event, handler) => handlers.set(event, handler),
       registration: { showNotification: async (...args) => {
         await display?.();
@@ -394,7 +435,8 @@ test('an owned reminder reaches a closed-site service worker through a mocked pr
       return 'accepted';
     },
   });
-  assert.deepEqual(result, { claimed: 1, errors: 0 });
+  assert.deepEqual(result, { claimed: 1, errors: 0,
+    outcomes: { accepted: 1, failed: 0, expired: 0, unknown: 0, retryable: 0 } });
   assert.deepEqual(outcomes, [{ p_id: claim.id, p_token: claim.token, p_outcome: 'accepted' }]);
   assert.equal(worker.records.size, 0);
   const [payload] = payloads;
@@ -417,6 +459,21 @@ test('an owned reminder reaches a closed-site service worker through a mocked pr
   assert.equal(rejected.records.size, 0);
 });
 
+test('notification clicks keep local personal reminders on the staging origin and reject other HTTP destinations', async () => {
+  const origin = 'http://127.0.0.1:4173';
+  const worker = await mockServiceWorker({ origin, closedSite: true });
+  await worker.dispatch('push', {
+    type: 'personal_reminder', reminderId: reminderJob.id, body: reminderJob.title,
+    event: { id: reminderJob.eventId, date: reminderJob.eventDate },
+  });
+  await worker.dispatch('notificationclick', worker.shown[0][1].data);
+  await worker.dispatch('notificationclick', { type: 'personal_reminder', url: 'http://example.com/' });
+  assert.deepEqual(worker.opened, [
+    origin + '/calendar?event=pilgrim-procession&eventDay=2026-12-21',
+    origin + '/',
+  ]);
+});
+
 test('reminder dispatcher isolates jobs and preserves late, failed, retryable and uncertain outcomes', async () => {
   const cases = [
     ['cancelled', { data: null }], ['missing', { error: 'fixture outage' }],
@@ -432,7 +489,8 @@ test('reminder dispatcher isolates jobs and preserves late, failed, retryable an
     return outcome;
   } });
   assert.equal(count, 4);
-  assert.deepEqual(result, { claimed: 7, errors: 1 });
+  assert.deepEqual(result, { claimed: 7, errors: 1,
+    outcomes: { accepted: 0, failed: 1, expired: 2, unknown: 1, retryable: 1 } });
   assert.deepEqual(Object.fromEntries(outcomes.map(row => [row.p_id, row.p_outcome])), {
     late: 'expired', retryable: 'retryable', failed: 'failed', unknown: 'unknown', expired: 'expired',
   });

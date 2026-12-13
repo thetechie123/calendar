@@ -4,6 +4,7 @@
  * Strictly scoped to eligible temples: 'tirumala-main' and 'tiruchanur'.
  */
 
+import { pathToFileURL } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 
@@ -236,6 +237,7 @@ export async function processEventNotifications(overrideNowDate = null) {
   let totalSent = 0;
   let totalSkipped = 0;
   let totalFailed = 0;
+  let dispatchErrors = 0;
 
   for (const ev of events) {
     const evalResult = evaluateEventNotificationDue(ev, nowIST);
@@ -263,17 +265,19 @@ export async function processEventNotifications(overrideNowDate = null) {
       totalSent += dispatchRes.sentCount || 0;
       totalSkipped += dispatchRes.skippedCount || 0;
       totalFailed += dispatchRes.failedCount || 0;
+    } else {
+      dispatchErrors++;
     }
   }
 
   console.log(`============================================================`);
   console.log(
-    `[EVENT PUSH WORKER COMPLETED] Due Events: ${dueEventsCount}, Sent: ${totalSent}, Skipped: ${totalSkipped}, Failed: ${totalFailed}`
+    `[EVENT PUSH WORKER COMPLETED] Due Events: ${dueEventsCount}, Sent: ${totalSent}, Skipped: ${totalSkipped}, Failed: ${totalFailed}, Dispatch errors: ${dispatchErrors}`
   );
   console.log(`============================================================\n`);
 
   return {
-    success: true,
+    success: dispatchErrors === 0,
     totalEventsCount,
     dueEventsCount,
     totalSent,
@@ -285,8 +289,13 @@ export async function processEventNotifications(overrideNowDate = null) {
 // Execute self-test suite if called with --test argument
 if (process.argv.includes("--test")) {
   runSelfTestSuite();
-} else if (import.meta.url === `file://${process.argv[1]}`) {
-  processEventNotifications();
+} else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  processEventNotifications()
+    .then(({ success }) => { if (!success) process.exitCode = 1; })
+    .catch(() => {
+      console.error("[EVENT PUSH ERROR] Worker execution failed.");
+      process.exitCode = 1;
+    });
 }
 
 /**

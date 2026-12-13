@@ -44,8 +44,15 @@ export async function processDueReminders({ client, siteOrigin, send = sendClaim
     if (!await rpc(client, 'finish_event_reminder_send', { ...key, p_outcome: outcome })) {
       throw new Error('Reminder no longer has its send lease.');
     }
+    return outcome;
   }));
-  return { claimed: claims.length, errors: results.filter(result => result.status === 'rejected').length };
+  const outcomes = { accepted: 0, failed: 0, expired: 0, unknown: 0, retryable: 0 };
+  let errors = 0;
+  for (const result of results) {
+    if (result.status === 'rejected') errors++;
+    else if (Object.hasOwn(outcomes, result.value)) outcomes[result.value]++;
+  }
+  return { claimed: claims.length, errors, outcomes };
 }
 
 async function run() {
@@ -65,7 +72,8 @@ async function run() {
   console.info('Personal reminders worker running.');
   while (!shutdown.signal.aborted) {
     try {
-      const { claimed, errors } = await processDueReminders({ client, siteOrigin: site.origin, signal: shutdown.signal });
+      const { claimed, errors, outcomes } = await processDueReminders({ client, siteOrigin: site.origin, signal: shutdown.signal });
+      if (claimed) console.info('Personal reminders batch outcomes:', JSON.stringify({ claimed, ...outcomes, errors }));
       if (errors) console.error('Personal reminders batch contained unfinished jobs:', errors);
       if (claimed === BATCH_SIZE && !errors) continue;
     } catch {

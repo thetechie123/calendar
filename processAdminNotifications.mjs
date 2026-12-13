@@ -18,10 +18,6 @@ const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
 const ANNOUNCEMENT_BATCH_SIZE = 250;
 
 async function attemptAnnouncement(id) {
-  if (!await initWebPush()) {
-    console.warn(`[ADMIN PUSH] Announcement ${id} remains queued until Web Push is configured.`);
-    return;
-  }
   const token = randomUUID();
   const { data: announcement, error } = await supabase.rpc("begin_announcement_dispatch", { p_id: id, p_token: token });
   if (error) throw new Error("Could not claim announcement dispatch.");
@@ -69,23 +65,30 @@ export async function processPendingAdminNotifications() {
         "[ADMIN PUSH ERROR] Failed to fetch pending notifications:",
         fetchErr.message || fetchErr
       );
-      return;
+      return false;
     }
 
     if (!pendingNotifs || pendingNotifs.length === 0) {
       console.log("[ADMIN PUSH] No pending custom admin notifications found.");
-      return;
+      return true;
+    }
+
+    if (!await initWebPush()) {
+      console.error("[ADMIN PUSH ERROR] Outbox remains queued until Web Push is configured.");
+      return false;
     }
 
     console.log(
       `[ADMIN PUSH] Found ${pendingNotifs.length} pending custom notification(s). Processing...`
     );
 
+    let completed = true;
     for (const notif of pendingNotifs) {
       if (notif.announcement_id) {
         try {
           await attemptAnnouncement(notif.id);
         } catch {
+          completed = false;
           console.error(`[ADMIN PUSH] Announcement ${notif.id} paused. Its lease allows safe recovery.`);
         }
         continue;
@@ -98,6 +101,7 @@ export async function processPendingAdminNotifications() {
       );
 
       if (claimErr) {
+        completed = false;
         console.error(
           `[ADMIN PUSH ERROR] Claim failed for notification ${notif.id}:`,
           claimErr.message || claimErr
@@ -117,7 +121,10 @@ export async function processPendingAdminNotifications() {
           .from("admin_custom_notifications")
           .update({ status: "failed" })
           .eq("id", notif.id);
-        if (error) console.error(`[ADMIN PUSH ERROR] Could not mark notification ${notif.id} as failed.`);
+        if (error) {
+          completed = false;
+          console.error(`[ADMIN PUSH ERROR] Could not mark notification ${notif.id} as failed.`);
+        }
         else console.warn(`[ADMIN PUSH] Notification ${notif.id} failed the English copy check.`);
         continue;
       }
@@ -145,7 +152,7 @@ export async function processPendingAdminNotifications() {
       const sentCount = result.sentCount || 0;
       const finalStatus = result.success && (rejectedCount === 0 || sentCount > 0)
         ? "completed" : "failed";
-      await supabase
+      const { error: statusError } = await supabase
         .from("admin_custom_notifications")
         .update({
           status: finalStatus,
@@ -156,21 +163,31 @@ export async function processPendingAdminNotifications() {
         })
         .eq("id", notif.id);
 
+      if (statusError) {
+        completed = false;
+        console.error(`[ADMIN PUSH ERROR] Could not record status for notification ${notif.id}.`);
+        continue;
+      }
+      if (!result.success) completed = false;
+
       console.log(
         `[ADMIN PUSH DISPATCH COMPLETE] Notification ${notif.id} marked ${finalStatus}. Sent: ${
           result.sentCount || 0
         }, Deactivated: ${result.deactivatedCount || 0}`
       );
     }
+    return completed;
   } catch (err) {
     console.error("[ADMIN PUSH UNHANDLED ERROR]:", err.message || err);
+    return false;
   }
 }
 
 // Standalone execution entry point
 processPendingAdminNotifications()
-  .then(() => {
-    console.log("[ADMIN PUSH] Outbox processor execution finished.");
+  .then(success => {
+    if (success) console.log("[ADMIN PUSH] Outbox processor execution finished.");
+    else process.exitCode = 1;
   })
   .catch((err) => {
     console.error("[ADMIN PUSH FATAL ERROR]:", err);

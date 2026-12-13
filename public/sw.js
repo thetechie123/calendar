@@ -190,16 +190,19 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
 
-  let targetUrl = event.notification.data?.url || 'https://thetirumalaverse.in/';
+  const homeUrl = self.location.origin + '/';
+  let targetUrl = event.notification.data?.url || homeUrl;
 
   // Double-check target URL protocol safety
   try {
     const parsed = new URL(targetUrl);
-    if (parsed.protocol !== 'https:') {
-      targetUrl = 'https://thetirumalaverse.in/';
+    const localReminder = event.notification.data?.type === 'personal_reminder'
+      && parsed.protocol === 'http:' && parsed.origin === self.location.origin;
+    if (parsed.protocol !== 'https:' && !localReminder) {
+      targetUrl = homeUrl;
     }
   } catch (e) {
-    targetUrl = 'https://thetirumalaverse.in/';
+    targetUrl = homeUrl;
   }
 
   event.waitUntil(
