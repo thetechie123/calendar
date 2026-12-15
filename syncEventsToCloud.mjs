@@ -102,6 +102,8 @@ export function transformEventsForDatabase(events) {
     start_date: e.startDate,
     end_date: e.endDate,
     start_time: e.startTime || null,
+    end_time: e.endTime || null,
+    timing_source: e.timingSource || (e.startTime ? "admin" : "unknown"),
     is_cancelled: e.isCancelled || false,
     notification_eligible: e.notificationEligible !== false,
     category: e.category,

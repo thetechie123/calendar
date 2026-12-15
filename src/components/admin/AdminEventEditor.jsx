@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Edit2, AlertCircle } from 'lucide-react';
 import { normalizeImageUrl } from '../../utils/eventStatus';
-import { parseTimeToMinutes, formatEventTiming } from '../../utils/indiaTime';
+import { parseTimeToMinutes } from '../../utils/indiaTime';
 import {
   getTodayIST,
   getInitialImages,
@@ -32,9 +32,9 @@ export default function AdminEventEditor({
         templeId: targetEvent.templeId || 'tirumala-main',
         startDate: targetEvent.startDate || getTodayIST(),
         endDate: targetEvent.endDate || targetEvent.startDate || getTodayIST(),
-        startTime: targetEvent.startTime || '07:00',
+        startTime: targetEvent.startTime || '',
         endTime: targetEvent.endTime || '',
-        timingSource: targetEvent.timingSource || (targetEvent.startTime ? 'admin' : 'default'),
+        timingSource: targetEvent.timingSource || (targetEvent.startTime ? 'admin' : 'unknown'),
         category: targetEvent.category || 'brahmotsavam',
         vahanam: targetEvent.vahanam || '',
         description: targetEvent.description || '',
@@ -104,8 +104,8 @@ export default function AdminEventEditor({
     }
 
     // 2. Validate Timings (Rule C & Section 11)
-    const startMins = parseTimeToMinutes(eventForm.startTime || '07:00');
-    if (startMins === null) {
+    const startMins = parseTimeToMinutes(eventForm.startTime);
+    if (eventForm.startTime && startMins === null) {
       setValidationError(lang === 'en' ? 'Please provide a valid start time.' : 'దయచేసి సరైన ప్రారంభ సమయాన్ని నమోదు చేయండి.');
       return;
     }
@@ -116,7 +116,7 @@ export default function AdminEventEditor({
         setValidationError(lang === 'en' ? 'Please provide a valid end time.' : 'దయచేసి సరైన ముగింపు సమయాన్ని నమోదు చేయండి.');
         return;
       }
-      if (eventForm.startDate === eventForm.endDate && endMins <= startMins) {
+      if (eventForm.startDate === eventForm.endDate && startMins !== null && endMins <= startMins) {
         setValidationError(
           lang === 'en'
             ? 'Available Until (End Time) must be later than Available From (Start Time).'
@@ -133,17 +133,12 @@ export default function AdminEventEditor({
         caption: (img.caption || '').trim()
       }));
 
-    const formattedTime = formatEventTiming({
-      startTime: eventForm.startTime,
-      endTime: eventForm.endTime
-    });
-
     const eventPayload = {
       ...eventForm,
-      startTime: eventForm.startTime || '07:00',
+      startTime: eventForm.startTime || null,
       endTime: eventForm.endTime || null,
-      timingSource: eventForm.timingSource || 'admin',
-      time: formattedTime,
+      timingSource: eventForm.startTime ? eventForm.timingSource : 'unknown',
+      time: targetEvent && !targetEvent.startTime ? targetEvent.time || '' : '',
       images: cleanedImages,
       imageUrl: cleanedImages.length > 0 ? cleanedImages[0].url : ''
     };

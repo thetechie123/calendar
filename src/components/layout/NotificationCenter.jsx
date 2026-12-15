@@ -243,7 +243,7 @@ export default function NotificationCenter({
                     <time className="notification-meta" dateTime={new Date(reminder.remindAt).toISOString()}>
                       {formatNotificationTime(reminder.remindAt)}
                     </time>
-                    <p className="notification-meta">{reminder.local ? 'In-app reminder' : 'Background reminder'}</p>
+                    <p className="notification-meta">{reminder.local ? 'In-app reminder' : reminder.timingPolicy === 1 ? 'Legacy reminder on hold' : 'Background reminder'}</p>
                     <div className={actions + ' mt-1'}>
                       <button type="button" aria-disabled={canceling !== null || reminder.status === 'sending'} onClick={async () => {
                         if (canceling !== null || reminder.status === 'sending') return;

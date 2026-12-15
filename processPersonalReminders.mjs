@@ -14,8 +14,10 @@ async function rpc(client, name, params) {
   return data;
 }
 
-export async function processDueReminders({ client, siteOrigin, send = sendClaimedPush, signal }) {
-  const claims = await rpc(client, 'claim_due_event_reminders', { p_limit: BATCH_SIZE });
+export async function processDueReminders({ client, siteOrigin, send = sendClaimedPush, signal, subscriptionId }) {
+  const params = { p_limit: BATCH_SIZE };
+  if (subscriptionId) params.p_subscription_id = subscriptionId;
+  const claims = await rpc(client, 'claim_due_event_reminders', params);
   const results = await Promise.allSettled(claims.map(async ({ id, token }) => {
     if (signal?.aborted) return;
     const key = { p_id: id, p_token: token };
@@ -85,7 +87,7 @@ async function run() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   run().catch(() => {
     console.error('Personal reminders worker could not start. Check server configuration.');
     process.exitCode = 1;

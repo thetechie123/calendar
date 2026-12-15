@@ -559,7 +559,10 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (!dailyAlert) return;
+    // The scheduled morning push replaces the browser fallback for subscribed devices.
+    const { subscription, hasSubscription } = notificationSettings;
+    if (!dailyAlert || subscription === 'checking'
+      || (hasSubscription && subscription !== 'inactive')) return;
     const entry = {
       id: `daily:${todayStr}`, kind: 'daily', title: getNotificationEventTitle(dailyAlert),
       body: 'Taking place today at Tirumala Temple.',
@@ -604,7 +607,8 @@ export default function App() {
     };
     showTodayNotification().catch(error => console.warn('Could not show daily Utsavam notification:', error));
     return () => { cancelled = true; };
-  }, [dailyAlert, notificationSettings.dailyEnabled, todayStr]);
+  }, [dailyAlert, notificationSettings.dailyEnabled, notificationSettings.subscription,
+    notificationSettings.hasSubscription, todayStr]);
 
   // Feedback Handlers
   const handleAddFeedback = (newFeedback) => {

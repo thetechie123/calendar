@@ -4,6 +4,8 @@
  * Handles payload signing, atomic duplicate logging, and dead subscription cleanup.
  */
 
+import { Buffer } from "node:buffer";
+import process from "node:process";
 import { ECDH } from "node:crypto";
 import { isSupportedPushEndpoint } from "./src/utils/pushEndpoint.js";
 
@@ -65,13 +67,13 @@ export async function initWebPush() {
   }
 }
 
-export async function sendClaimedPush(supabase, sub, payload, ttl) {
+export async function sendClaimedPush(supabase, sub, payload, ttl, transport = sendPush) {
   if (!canSendToSubscription(sub)) return 'failed';
 
   let outcome;
   let metadata;
   try {
-    await sendPush(sub, payload, ttl);
+    await transport(sub, payload, ttl);
     outcome = 'accepted';
     metadata = { last_success_at: new Date().toISOString(), failure_count: 0 };
   } catch (error) {
@@ -109,9 +111,11 @@ export async function dispatchWebPushNotification({
   payload,
   targetTempleId = null,
   targetSubscriptions = null,
+  prepare = initWebPush,
+  transport = sendPush,
 }) {
-  const ready = await initWebPush();
-  if (!ready || !webpush) {
+  const ready = await prepare();
+  if (!ready) {
     console.warn(
       `[PUSH SKIPPED] VAPID keys or web-push library unconfigured for ${notificationType}:${entityId}.`
     );
@@ -217,7 +221,7 @@ export async function dispatchWebPushNotification({
       }
 
       try {
-        await sendPush(sub, payload);
+        await transport(sub, payload);
 
         sentCount++;
 

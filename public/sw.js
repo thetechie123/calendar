@@ -114,6 +114,10 @@ async function recordPushHistory(payload) {
     && payload.event.id && /^\d{4}-\d{2}-\d{2}$/.test(payload.event.date)) {
     const { id, date } = payload.event;
     entry = { id: 'event:' + date + ':' + id, kind: 'event', eventId: id, eventDate: date };
+  } else if (payload.type === 'event_morning' && /^\d{4}-\d{2}-\d{2}$/.test(payload.event?.date)
+    && typeof payload.event?.id === 'string') {
+    entry = { id: 'event-morning:' + payload.event.date, kind: 'event',
+      eventId: payload.event.id, eventDate: payload.event.date };
   } else if (payload.type === 'personal_reminder') {
     entry = { id: 'reminder:' + payload.reminderId, kind: 'personal', eventId: payload.event.id, eventDate: payload.event.date };
   } else if (payload.type === 'admin_announcement' && uuidPattern.test(payload.announcement?.id)) {

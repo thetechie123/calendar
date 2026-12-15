@@ -126,34 +126,24 @@ export function formatTime12Hr(timeStr) {
   return `${h}:${m} ${ampm}`;
 }
 
-/**
- * Format human-readable event timing:
- * - If startTime & endTime: "8:30 AM – 10:30 AM"
- * - If only startTime: "8:30 AM"
- * - If legacy time string exists: return it
- * - Fallback: "7:00 AM"
- */
+export function getConfirmedStartTime(event) {
+  const source = event?.timingSource ?? event?.timing_source;
+  const time = event && Object.hasOwn(event, 'startTime') ? event.startTime : event?.start_time;
+  if (source === 'default' || source === 'unknown' || event?.id === VAIKUNTHA_2026_FESTIVAL.id) return null;
+  return typeof time === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,6})?)?$/.test(time) ? time : null;
+}
+
 export function formatEventTiming(event, lang = 'en') {
   if (event?.id === VAIKUNTHA_2026_FESTIVAL.id) {
     return lang === 'te' ? 'దర్శన సమయం ప్రకటించలేదు' : 'Darshan time not announced';
   }
-  if (!event) return '7:00 AM';
+  const start = getConfirmedStartTime(event);
+  const end = formatTime12Hr(event?.endTime);
+  if (start) return [formatTime12Hr(start), end].filter(Boolean).join(' – ');
 
-  const startTime = event.startTime;
-  const endTime = event.endTime;
-
-  if (startTime) {
-    const formattedStart = formatTime12Hr(startTime);
-    if (endTime) {
-      const formattedEnd = formatTime12Hr(endTime);
-      return `${formattedStart} – ${formattedEnd}`;
-    }
-    return formattedStart;
-  }
-
-  if (event.time && typeof event.time === 'string' && event.time.trim()) {
-    return event.time.trim();
-  }
-
-  return '7:00 AM';
+  const source = event?.timingSource;
+  const legacy = event?.time?.trim();
+  if (!event?.startTime && source !== 'unknown' && source !== 'default' && legacy) return legacy;
+  const unknown = lang === 'te' ? 'ప్రారంభ సమయం తెలియదు' : 'Start time unknown';
+  return end ? [unknown, (lang === 'te' ? 'ముగింపు ' : 'Ends ') + end].join(' · ') : unknown;
 }

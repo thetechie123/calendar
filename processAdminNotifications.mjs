@@ -1,24 +1,11 @@
-import { randomUUID } from "node:crypto";
+import { pathToFileURL } from "node:url";
 import { createClient } from "@supabase/supabase-js";
 import { dispatchWebPushNotification, initWebPush, sendClaimedPush } from "./pushDispatcher.mjs";
 import { canUseEnglishAnnouncementCopy } from "./src/utils/notificationCopy.js";
 import { announcementPushPath } from "./src/utils/announcementLinks.js";
 
-const supabaseUrl = process.env.VITE_SUPABASE_URL;
-const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-if (!supabaseUrl || !supabaseServiceRoleKey) {
-  console.error(
-    "Missing Supabase server environment variables (VITE_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)."
-  );
-  process.exit(1);
-}
-
-const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
-const ANNOUNCEMENT_BATCH_SIZE = 250;
-
-async function attemptAnnouncement(id) {
-  const token = randomUUID();
+async function attemptAnnouncement({ supabase, id, send, batchSize, signal, siteOrigin }) {
+  const token = globalThis.crypto.randomUUID();
   const { data: announcement, error } = await supabase.rpc("begin_announcement_dispatch", { p_id: id, p_token: token });
   if (error) throw new Error("Could not claim announcement dispatch.");
   if (!announcement) return;
@@ -26,7 +13,7 @@ async function attemptAnnouncement(id) {
   const payload = {
     title: announcement.title,
     body: announcement.body.length > 240 ? announcement.body.slice(0, 239) + '…' : announcement.body,
-    url: new URL(announcementPushPath(announcement), "https://thetirumalaverse.in").href,
+    url: new URL(announcementPushPath(announcement), siteOrigin).href,
     icon: "/logo-64.png",
     type: "admin_announcement",
     tag: `announcement-${announcement.id}`,
@@ -35,30 +22,36 @@ async function attemptAnnouncement(id) {
   const allowedCopy = canUseEnglishAnnouncementCopy(announcement.title) && canUseEnglishAnnouncementCopy(announcement.body);
   let previous = null;
   let outcome = null;
-  for (let index = 0; index <= ANNOUNCEMENT_BATCH_SIZE; index++) {
+  for (let index = 0; index <= batchSize; index++) {
     const { data: recipient, error: advanceError } = await supabase.rpc("advance_announcement_dispatch", {
       p_id: id, p_token: token, p_subscription_id: previous, p_outcome: outcome,
-      p_continue: index < ANNOUNCEMENT_BATCH_SIZE,
+      p_continue: index < batchSize && !signal?.aborted,
     });
     if (advanceError) throw new Error("Could not advance announcement dispatch.");
     if (!recipient) return;
-    outcome = allowedCopy ? await sendClaimedPush(supabase, recipient, payload) : 'failed';
+    outcome = allowedCopy ? await send(supabase, recipient, payload) : 'failed';
     previous = recipient.id;
   }
 }
 
-export async function processPendingAdminNotifications() {
+export async function processPendingAdminNotifications({
+  supabase, ready = initWebPush, send = sendClaimedPush, dispatch = dispatchWebPushNotification,
+  batchSize = 250, signal, rehearsalOutboxId, siteOrigin = "https://thetirumalaverse.in",
+}) {
   console.log(
     `\n[${new Date().toISOString()}] Checking pending custom admin notifications...`
   );
 
   try {
-    const { data: pendingNotifs, error: fetchErr } = await supabase
+    const queue = supabase
       .from("admin_custom_notifications")
       .select("id, title, body, url, announcement_id")
       .or(`status.eq.pending,and(announcement_id.not.is.null,status.eq.dispatching,lease_until.lte.${new Date().toISOString()})`)
       .order("created_at", { ascending: true })
       .limit(10);
+    if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId)
+      .not("snapshot_at", "is", null).not("announcement_id", "is", null);
+    const { data: pendingNotifs, error: fetchErr } = await queue;
 
     if (fetchErr) {
       console.error(
@@ -73,7 +66,7 @@ export async function processPendingAdminNotifications() {
       return true;
     }
 
-    if (!await initWebPush()) {
+    if (!await ready()) {
       console.error("[ADMIN PUSH ERROR] Outbox remains queued until Web Push is configured.");
       return false;
     }
@@ -84,9 +77,10 @@ export async function processPendingAdminNotifications() {
 
     let completed = true;
     for (const notif of pendingNotifs) {
+      if (signal?.aborted) return false;
       if (notif.announcement_id) {
         try {
-          await attemptAnnouncement(notif.id);
+          await attemptAnnouncement({ supabase, id: notif.id, send, batchSize, signal, siteOrigin });
         } catch {
           completed = false;
           console.error(`[ADMIN PUSH] Announcement ${notif.id} paused. Its lease allows safe recovery.`);
@@ -134,7 +128,7 @@ export async function processPendingAdminNotifications() {
       );
 
       // 2. Execute Web Push dispatch via generic dispatcher
-      const result = await dispatchWebPushNotification({
+      const result = await dispatch({
         supabase,
         notificationType: "admin_custom",
         entityId: notif.id,
@@ -183,13 +177,18 @@ export async function processPendingAdminNotifications() {
   }
 }
 
-// Standalone execution entry point
-processPendingAdminNotifications()
-  .then(success => {
-    if (success) console.log("[ADMIN PUSH] Outbox processor execution finished.");
-    else process.exitCode = 1;
-  })
-  .catch((err) => {
-    console.error("[ADMIN PUSH FATAL ERROR]:", err);
-    process.exit(1);
-  });
+if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) {
+    console.error('Missing server configuration for administrator dispatch.');
+    process.exitCode = 1;
+  } else {
+    processPendingAdminNotifications({ supabase: createClient(url, key) })
+      .then(success => { if (!success) process.exitCode = 1; })
+      .catch(() => {
+        console.error('Administrator outbox processor execution failed.');
+        process.exitCode = 1;
+      });
+  }
+}

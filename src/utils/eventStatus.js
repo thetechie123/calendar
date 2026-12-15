@@ -1,5 +1,5 @@
 import { VAIKUNTHA_2026_FESTIVAL } from '../data/vaikunthaDarshan2026.js';
-import { getISTNowComponents, parseTimeToMinutes } from './indiaTime.js';
+import { getConfirmedStartTime, getISTNowComponents, parseTimeToMinutes } from './indiaTime.js';
 
 /**
  * DATA CLASSIFICATION & TIME WINDOW DOCUMENTATION:
@@ -80,9 +80,9 @@ export function getEventStatus(eventOrStartDate, endDateParam, timeParam, custom
   if (typeof eventOrStartDate === 'object' && eventOrStartDate !== null) {
     startDate = eventOrStartDate.calendarDate || eventOrStartDate.startDate;
     endDate = eventOrStartDate.calendarDate || eventOrStartDate.endDate || eventOrStartDate.startDate;
-    startTimeStr = eventOrStartDate.startTime;
+    startTimeStr = getConfirmedStartTime(eventOrStartDate);
     endTimeStr = eventOrStartDate.endTime;
-    timeStr = eventOrStartDate.time;
+    timeStr = eventOrStartDate.startTime == null && eventOrStartDate.timingSource !== 'unknown' ? eventOrStartDate.time : null;
     istOverride = endDateParam;
   } else {
     startDate = eventOrStartDate;
@@ -174,13 +174,11 @@ export function getEventStatus(eventOrStartDate, endDateParam, timeParam, custom
     }
   }
 
-  // Rule E: Default timing for unknown events = 07:00 IST (420 mins), do NOT invent end time
-  if (startMins === null) {
-    startMins = 7 * 60; // 07:00 AM IST
-    endMins = null;
-  }
-
   const nowMinutes = currentIST.totalMinutes;
+  if (startMins === null) {
+    if (currentIST.dateStr === endDate && endMins !== null && nowMinutes > endMins) return completedObj;
+    return { ...upcomingObj, status: 'SCHEDULED', statusEn: 'Scheduled', statusTe: 'షెడ్యూల్ చేయబడింది' };
+  }
 
   // Single-day event
   if (startDate === endDate) {

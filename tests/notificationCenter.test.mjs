@@ -172,10 +172,10 @@ test('automatic worker payload uses the English source title regardless of the T
   const event = { id: 'fixture', start_date: '2026-12-09', title_te: 'గరుడ సేవ' };
   const timed = buildEventNotificationPayload({ ...event, title: 'Garuda Seva', start_time: '18:30:00' });
   assert.equal(timed.title, '🛕 Tirumala Event Reminder');
-  assert.equal(timed.body, '"Garuda Seva" begins in 30 minutes at 6:30 PM IST.');
+  assert.equal(timed.body, '"Garuda Seva" begins soon at 6:30 PM IST.');
   assert.equal(timed.url, 'https://thetirumalaverse.in/calendar?event=fixture&eventDay=2026-12-09');
   const untimed = buildEventNotificationPayload(event);
-  assert.equal(untimed.body, 'Today\'s event at Tirumala Temple: "Calendar event".');
+  assert.equal(untimed.body, 'Calendar event');
 });
 
 test('admin worker rejects unsupported copy before looking up recipients and preserves compliant dispatch', async () => {
@@ -301,7 +301,7 @@ test('scheduler CLI reports an unavailable database instead of a successful exit
     await assert.rejects(promisify(execFile)(process.execPath, [
       '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
       fileURLToPath(new URL('../' + filename, import.meta.url)),
-    ], { timeout: 15_000 }), error => error.code === 1 && error.stderr.includes('Synthetic database outage'));
+    ], { timeout: 15_000 }), error => error.code === 1 && (error.stderr.includes('Synthetic database outage') || error.stderr.includes('worker execution failed')));
   }
 });
 

@@ -401,6 +401,8 @@ try {
   assert.equal((await calls(legacyPage)).length, 0);
   await controls(legacyPage).getByRole('button', { name: 'Enable Notifications' }).click();
   await controls(legacyPage).getByText('Notifications On', { exact: true }).waitFor();
+  assert(!(await calls(legacyPage)).some(([kind]) => kind === 'native-daily'),
+    'Registered push devices must not display the browser daily fallback');
   assert.deepEqual((await calls(legacyPage)).filter(([kind]) => ['unsubscribe', 'subscribe'].includes(kind)),
     [['unsubscribe', legacyEndpoint], ['subscribe', true]]);
   await panel(legacyPage).getByText(announcements[0].title, { exact: true }).waitFor();

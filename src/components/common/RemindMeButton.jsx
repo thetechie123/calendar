@@ -15,19 +15,19 @@ import { Bell, BellRing } from 'lucide-react';
 import useRemindMe from '../../hooks/useRemindMe';
 
 export default function RemindMeButton({ event, compact = false, className = '' }) {
-  const { isReminded, toggleReminder, canRemind } = useRemindMe(event);
+  const { isReminded, toggleReminder, canRemind, unavailableReason } = useRemindMe(event);
   const [animating, setAnimating] = useState(false);
 
   const handleClick = async (e) => {
     e.stopPropagation();
     e.preventDefault();
-    if (animating) return;
+    if (animating || (!canRemind && !isReminded)) return;
     setAnimating(true);
     await toggleReminder();
     setTimeout(() => setAnimating(false), 600);
   };
 
-  if (!canRemind && !isReminded) return null;
+  const unavailable = !canRemind && !isReminded;
 
   const label = isReminded ? 'Cancel Reminder' : 'Remind Me';
 
@@ -36,7 +36,7 @@ export default function RemindMeButton({ event, compact = false, className = '' 
       <button
         type="button"
         onClick={handleClick}
-        title={label}
+        title={unavailable ? unavailableReason : label}
         lang="en"
         className={`p-1.5 rounded-lg font-extrabold text-xs shadow transition-all active:scale-90 ${
           isReminded
@@ -44,8 +44,8 @@ export default function RemindMeButton({ event, compact = false, className = '' 
             : 'bg-[#1A1A2E] border border-[#D4AF37]/50 text-[#FFD700] hover:bg-[#D4AF37]/20'
         } ${animating ? 'scale-110' : ''} ${className}`}
         aria-pressed={isReminded}
-        aria-disabled={animating}
-        aria-label={label}
+        aria-disabled={animating || unavailable}
+        aria-label={unavailable ? label + ' — ' + unavailableReason : label}
       >
         {isReminded ? (
           <BellRing className={`w-3.5 h-3.5 ${animating ? 'animate-bounce' : ''}`} />
@@ -60,7 +60,7 @@ export default function RemindMeButton({ event, compact = false, className = '' 
     <button
       type="button"
       onClick={handleClick}
-      title={isReminded ? 'Click to cancel your reminder' : 'Get a notification before this event'}
+      title={unavailable ? unavailableReason : isReminded ? 'Click to cancel your reminder' : 'Get a notification before this event'}
       lang="en"
       className={`px-2.5 py-1.5 rounded-lg font-extrabold text-xs flex items-center gap-1 shadow transition-all active:scale-90 ${
         isReminded
@@ -68,8 +68,8 @@ export default function RemindMeButton({ event, compact = false, className = '' 
           : 'bg-[#1A1A2E] border border-[#D4AF37]/50 text-[#FFD700] hover:bg-[#D4AF37]/20 hover:border-[#FFD700]'
       } ${animating ? 'scale-105' : ''} ${className}`}
       aria-pressed={isReminded}
-      aria-disabled={animating}
-      aria-label={label}
+      aria-disabled={animating || unavailable}
+      aria-label={unavailable ? label + ' — ' + unavailableReason : label}
     >
       {isReminded ? (
         <>
@@ -79,7 +79,7 @@ export default function RemindMeButton({ event, compact = false, className = '' 
       ) : (
         <>
           <Bell className="w-3.5 h-3.5" />
-          <span>Remind Me</span>
+          <span>{unavailable ? unavailableReason : "Remind Me"}</span>
         </>
       )}
     </button>

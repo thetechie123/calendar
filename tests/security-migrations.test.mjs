@@ -554,6 +554,69 @@ try {
   await db.exec('RESET ROLE');
   assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [renewed.id]), 'expired');
   console.log('PASS reminder ownership, grants, IST, occurrences, deduplication, retries, cancellation, renewal, stale events and recovery');
+
+  await db.exec(`
+    ALTER TABLE public.events ADD COLUMN temple_id text;
+    INSERT INTO public.events(id,title,temple_id,start_date,end_date,start_time,timing_source)
+    SELECT id,id,'tirumala-main',date '${occurrence}',date '${nextOccurrence}',event_time,source
+    FROM (VALUES ('confirmed',time '13:00','admin'),('unknown',NULL,'unknown'),('placeholder',time '07:00','default'))
+      fixtures(id,event_time,source);
+    INSERT INTO public.events(id,title,temple_id,start_date,start_time,timing_source)
+    SELECT 'late','late','tirumala-main',local_start::date,local_start::time,'admin'
+    FROM (SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata') + interval '8 minutes' local_start) t;
+    UPDATE push_security.event_reminders SET status='pending',next_attempt_at=now()-interval '1 second' WHERE id='${renewed.id}';
+  `);
+  const legacyDue = await scalar('SELECT remind_at::text FROM push_security.event_reminders WHERE id=$1', [renewed.id]);
+  await apply(staging, 'release12_notification_timing.sql');
+  await become('service_role', null, 'aal1');
+  assert.deepEqual(await claim(), [], 'legacy schedules are held');
+  await db.exec('RESET ROLE');
+  const legacyToken = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  await db.query("UPDATE push_security.event_reminders SET status='sending',claim_token=$2,lease_until=now()+interval '45 seconds' WHERE id=$1", [renewed.id, legacyToken]);
+  await become('service_role', null, 'aal1');
+  assert.equal(await finishSend({ id: renewed.id, token: legacyToken }, 'retryable'), false, 'legacy completions cannot retarget held rows');
+  assert.deepEqual(await claim(), []);
+  assert.equal(await scalar("SELECT has_function_privilege('anon','public.claim_srivari_push(text,text,uuid,text,timestamptz)','EXECUTE')"), false);
+  await become('anon', null, 'aal1');
+  await assert.rejects(saveReminder(occurrence, 'unknown', secondToken, secondEndpoint), { code: 'PT422' });
+  await assert.rejects(saveReminder(occurrence, 'placeholder', secondToken, secondEndpoint), { code: 'PT422' });
+  await assert.rejects(saveReminder(nextOccurrence, 'confirmed', secondToken, secondEndpoint), { code: 'PT422' });
+  const lateDate = await value("SELECT start_date::text FROM public.events WHERE id='late'");
+  await assert.rejects(saveReminder(lateDate, 'late', secondToken, secondEndpoint), { code: 'PT422' });
+  const revised = await saveReminder(occurrence, 'confirmed', secondToken, secondEndpoint);
+  assert.equal(revised.timingPolicy, 2);
+  assert.equal(Date.parse(revised.remindAt), Date.parse(occurrence + 'T07:10:00Z'));
+  assert.equal((await saveReminder(occurrence, 'confirmed', secondToken, secondEndpoint)).id, revised.id);
+  await db.exec("RESET ROLE; UPDATE public.events SET start_time='15:00' WHERE id='confirmed'");
+  assert.equal(await scalar("SELECT extract(epoch FROM remind_at)::float8 FROM push_security.event_reminders WHERE id=$1", [revised.id]),
+    Date.parse(occurrence + 'T09:10:00Z') / 1000);
+  assert.equal(await scalar('SELECT remind_at::text FROM push_security.event_reminders WHERE id=$1', [renewed.id]), legacyDue);
+  await db.query("UPDATE push_security.event_reminders SET next_attempt_at=now() WHERE id=$1", [revised.id]);
+  await become('service_role', null, 'aal1');
+  const [newClaim] = await claim();
+  assert.equal(newClaim.id, revised.id);
+  assert.deepEqual(await claim(), []);
+  await db.exec("RESET ROLE; UPDATE public.events SET is_cancelled=true WHERE id='confirmed'");
+  await become('service_role', null, 'aal1');
+  assert.equal(await startSend(newClaim), null);
+  await db.exec('RESET ROLE');
+  assert.equal(await scalar('SELECT status FROM push_security.event_reminders WHERE id=$1', [revised.id]), 'cancelled');
+  await db.exec("UPDATE public.events SET is_cancelled=false, start_time='13:00' WHERE id='confirmed'");
+  await become('anon', null, 'aal1');
+  const reenabled = await saveReminder(occurrence, 'confirmed', secondToken, secondEndpoint);
+  assert.equal(reenabled.id, revised.id);
+  await db.exec('RESET ROLE');
+  await db.query("UPDATE push_security.event_reminders SET next_attempt_at=now() WHERE id=$1", [revised.id]);
+  await become('service_role', null, 'aal1');
+  const [inFlight] = await claim();
+  assert.ok(await startSend(inFlight));
+  await db.exec("RESET ROLE; UPDATE public.events SET start_time='14:00' WHERE id='confirmed'");
+  await become('service_role', null, 'aal1');
+  assert.equal(await finishSend(inFlight, 'retryable'), true);
+  await db.exec('RESET ROLE');
+  assert.deepEqual((await db.query("SELECT status, attempts, extract(epoch FROM remind_at)::float8 AS due FROM push_security.event_reminders WHERE id=$1",
+    [revised.id])).rows, [{ status: 'pending', attempts: 1, due: Date.parse(occurrence + 'T08:10:00Z') / 1000 }]);
+  console.log('PASS revised reminders preserve legacy schedules and enforce canonical timing, cutoff, retargeting and cancellation');
 } finally {
   await db.close();
 }

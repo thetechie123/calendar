@@ -119,7 +119,7 @@ const saved = page => page.evaluate(storageKey => JSON.parse(localStorage.getIte
 const remind = page => page.getByRole('button', { name: 'Remind Me', exact: true }).filter({ visible: true }).last();
 
 try {
-  for (const time of ['09:55:00', '10:00:00', '10:05:00']) {
+  for (const time of ['09:40:00', '09:55:00', '10:05:00']) {
     const now = at('2026-11-28', time);
     const overdue = { title: srivani.title, remindAt: now - 30_000 };
     const { context, page } = await open({
@@ -127,15 +127,15 @@ try {
     });
     await until(async () => !Object.hasOwn(await saved(page), srivani.id), 'Stored SRIVANI reminder was not pruned');
     assert(!((await sent(page)).some(message => message.body?.includes('SRIVANI'))));
-    if (time === '09:55:00') {
+    if (time === '09:40:00') {
       await remind(page).click();
       assert.equal((await saved(page))[srivani.id].startsAt, at('2026-11-28', '10:00:00'));
       // A suspended tab waking after the event starts must discard its pending alarm.
-      await page.clock.fastForward(6 * 60_000);
+      await page.clock.fastForward(21 * 60_000);
       assert(!Object.hasOwn(await saved(page), srivani.id));
       assert(!(await sent(page)).some(message => message.title.includes('SRIVANI')));
     } else {
-      assert.equal(await remind(page).count(), 0);
+      assert(await page.getByRole('button', { name: /The 15-minute advance reminder window has passed/ }).last().isDisabled());
     }
     await context.close();
   }
@@ -143,12 +143,12 @@ try {
   for (const event of [specialEntry, dip]) {
     const { context, page } = await open({ now: at(event.startDate, '07:00:00'), rows: [toCloud(event)], eventId: event.id });
     await remind(page).click();
-    assert.equal((await saved(page))[event.id].remindAt, at(event.startDate, '08:00:00'));
+    assert.equal((await saved(page))[event.id].remindAt, at(event.startDate, '09:40:00'));
     if (event === dip) {
       await page.reload();
       await page.getByRole('button', { name: 'Close event details' }).waitFor();
     }
-    await page.clock.fastForward(3_600_010);
+    await page.clock.fastForward(9_600_010);
     const reminderHistory = () => page.evaluate(() => Object.entries(localStorage)
       .filter(([storageKey]) => storageKey.startsWith('tirumala_notification_entry:reminder:'))
       .map(([, entry]) => JSON.parse(entry)));
@@ -172,15 +172,12 @@ try {
   };
   const dateOnlyCheck = await open({ now: at('2026-12-04', '04:00:00'), rows: [dateOnly], eventId: dateOnly.id });
   await until(async () => (await sent(dateOnlyCheck.page)).some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)), 'Date-only festival daily alert was not delivered');
-  await remind(dateOnlyCheck.page).click();
-  assert.equal((await saved(dateOnlyCheck.page))[dateOnly.id].remindAt, at('2026-12-04', '05:00:00'));
-  await dateOnlyCheck.page.clock.runFor(650);
-  await dateOnlyCheck.page.getByRole('button', { name: 'Cancel Reminder', exact: true }).filter({ visible: true }).last().click();
-  await dateOnlyCheck.page.clock.fastForward(3_600_010);
-  assert(!(await sent(dateOnlyCheck.page)).some(message => message.channel === 'reminder'));
+  assert(await dateOnlyCheck.page.getByRole('button', { name: /A confirmed start time is required/ }).last().isDisabled());
+  assert.equal(await dateOnlyCheck.page.getByText('Start time unknown', { exact: true }).count() > 0, true);
+  assert(!Object.hasOwn(await saved(dateOnlyCheck.page) || {}, dateOnly.id));
   await dateOnlyCheck.context.close();
 
-  const rejectedEvent = { ...dateOnly, title_te: 'ఉత్సవ సమాచారం' };
+  const rejectedEvent = { ...dateOnly, start_time: '05:20:00', title_te: 'ఉత్సవ సమాచారం' };
   const rejected = await open({
     now: at('2026-12-04', '04:00:00'), rows: [rejectedEvent], failNative: true,
   });

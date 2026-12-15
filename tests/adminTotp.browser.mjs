@@ -26,6 +26,12 @@ const fakeUser = {
   app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z", factors: [],
 };
 const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+let timingFixture = {
+  id: 'admin-time-fixture', title: 'Synthetic timing fixture', temple_id: 'tirumala-main',
+  start_date: '2027-01-02', end_date: '2027-01-04',
+  start_time: '13:00:00', end_time: '20:00:00', timing_source: 'admin',
+};
+const eventWrites = [];
 let issuance = 0;
 let lifetime = 3600;
 const tokens = (aal, seconds = lifetime) => {
@@ -98,6 +104,15 @@ try {
         json = tokens("aal1");
         break;
       case "/auth/v1/user": json = fakeUser; break;
+      case "/rest/v1/events":
+        if (req.method() === 'POST') {
+          const [row] = req.postDataJSON();
+          eventWrites.push(row);
+          assert.equal(row.id, timingFixture.id);
+          timingFixture = { ...timingFixture, ...row };
+        }
+        json = [timingFixture];
+        break;
       case "/rest/v1/rpc/list_notification_announcements":
         json = [...announcements.values()];
         break;
@@ -321,6 +336,40 @@ try {
   lifetime = 180;
   await verifyCode();
   assert.equal(verifiedFactors.at(-1), "fixture-factor-2");
+
+  const occurrenceUrl = base + '/calendar?event=admin-time-fixture&eventDay=2027-01-02';
+  await page.goto(occurrenceUrl);
+  await page.getByRole('button', { name: 'Edit Event', exact: true }).click();
+  const start = page.getByLabel('Start time (optional)', { exact: true });
+  const end = page.getByLabel('End time (optional)', { exact: true });
+  assert.match(await start.inputValue(), /^13:00/);
+  assert.match(await end.inputValue(), /^20:00/);
+  await page.getByRole('button', { name: 'Clear start time' }).click();
+  assert.equal(await start.inputValue(), '');
+  assert.match(await end.inputValue(), /^20:00/);
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/rest/v1/events') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Save Changes' }).click(),
+  ]);
+  assert.equal(eventWrites.at(-1).start_time, null);
+  assert.equal(eventWrites.at(-1).end_time, '20:00:00');
+  assert.equal(eventWrites.at(-1).timing_source, 'unknown');
+  assert.equal(eventWrites.at(-1).end_date, '2027-01-04');
+  await page.goto(occurrenceUrl);
+  await page.getByText('Start time unknown · Ends 8:00 PM (IST)', { exact: true }).filter({ visible: true }).waitFor();
+  await page.getByRole('button', { name: 'Edit Event', exact: true }).click();
+  assert.equal(await start.inputValue(), '');
+  await start.fill('15:15');
+  await page.getByRole('button', { name: 'Clear end time' }).click();
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/rest/v1/events') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Save Changes' }).click(),
+  ]);
+  assert.equal(eventWrites.at(-1).start_time, '15:15');
+  assert.equal(eventWrites.at(-1).end_time, null);
+  assert.equal(eventWrites.at(-1).timing_source, 'admin');
+  assert.equal(new Set(eventWrites.map(row => row.id)).size, 1);
+  console.log('PASS clear, edit, upsert, and reload optional event timing.');
 
   // Advance past JWT expiry while refresh is stalled to exercise the local cutoff.
   let finishRefresh;

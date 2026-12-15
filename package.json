@@ -18,7 +18,7 @@
     "test:notifications:browser": "node tests/release11Notifications.browser.mjs",
     "test:notification-center:browser": "node tests/notificationCenter.browser.mjs",
     "test:security": "node tests/security-migrations.test.mjs",
-    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs tests/notificationCenter.test.mjs"
+    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs tests/notificationCenter.test.mjs tests/release12Timing.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.3",

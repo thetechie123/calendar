@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { isRetiredEvent } from '../utils/retiredEvents.js';
-import { getReminderStart, getReminderTime, isCalendarDate } from '../utils/eventNotifications.js';
+import { getEventStartInstant, getReminderStart, getReminderTime, getReminderUnavailableReason, isCalendarDate, REMINDER_MINIMUM_MS } from '../utils/eventNotifications.js';
 import { recordNotification } from '../utils/notificationHistory.js';
 import { getNotificationEventTitle } from '../utils/notificationCopy.js';
 import { toast } from '../utils/toast.js';
@@ -74,13 +74,13 @@ export function useEventReminderScheduler(events, enabled, serverReminders) {
         const eventId = pending.eventId ?? id;
         const event = byId.get(eventId);
         const eventDate = pending.eventDate ?? eventOccurrence(event);
-        const start = getReminderStart(event && { ...event, startDate: eventDate });
-        if (start != null && pending.remindAt < start && Date.now() < pending.remindAt) {
+        const start = getReminderStart(event, Date.now(), eventDate);
+        if (Date.now() < pending.remindAt) {
           arm(id, pending);
           return;
         }
         delete reminders[id];
-        if (saveReminders(reminders) && start != null && Date.now() < start && pending.remindAt < start
+        if (saveReminders(reminders) && start != null && start === pending.startsAt
           && !covered(eventId, eventDate)) {
           const entry = {
             id: `reminder:${id}:${pending.remindAt}`,
@@ -105,11 +105,14 @@ export function useEventReminderScheduler(events, enabled, serverReminders) {
         const eventId = reminder?.eventId ?? id;
         const event = byId.get(eventId);
         const date = reminder?.eventDate ?? eventOccurrence(event);
-        const start = event ? getReminderStart({ ...event, startDate: date }, now) : null;
-        if (isRetiredEvent({ id: eventId }) || covered(eventId, date) || !Number.isFinite(reminder?.remindAt) || reminder.remindAt < now
-          || (event && (start == null || reminder.remindAt >= start))
-          || (reminder?.startsAt != null && reminder.startsAt <= now)) {
+        const start = getEventStartInstant(event, date);
+        if (isRetiredEvent({ id: eventId }) || covered(eventId, date) || reminder?.policy !== 2
+          || !Number.isFinite(reminder?.remindAt) || (event && !getReminderStart(event, now, date))
+          || (reminder.startsAt < now + REMINDER_MINIMUM_MS && !event)) {
           delete reminders[id];
+          discarded = true;
+        } else if (event && start !== reminder.startsAt) {
+          reminders[id] = { ...reminder, startsAt: start, remindAt: getReminderTime(start, now) };
           discarded = true;
         }
       }
@@ -145,11 +148,11 @@ function useLocalReminders(events) {
   const now = Date.now();
   return Object.entries(reminders).flatMap(([id, reminder]) => {
     const eventId = reminder?.eventId ?? id;
-    if (!Number.isFinite(reminder?.remindAt) || reminder.remindAt < now || isRetiredEvent({ id: eventId })) return [];
+    if (reminder?.policy !== 2 || !Number.isFinite(reminder.remindAt) || isRetiredEvent({ id: eventId })) return [];
     const event = byId.get(eventId);
     const date = reminder.eventDate ?? eventOccurrence(event);
-    const start = event ? getReminderStart({ ...event, startDate: date }, now) : reminder.startsAt;
-    if (event && (start == null || reminder.remindAt >= start)) return [];
+    const start = event ? getReminderStart(event, now, date) : reminder.startsAt;
+    if (!start || start < now + REMINDER_MINIMUM_MS) return [];
     return [{
       id,
       remindAt: reminder.remindAt,
@@ -260,10 +263,10 @@ export function usePersonalReminders(events, settings, open) {
         return;
       }
       const now = Date.now();
-      const startsAt = getReminderStart({ ...event, startDate: date }, now);
+      const startsAt = getReminderStart(event, now, date);
       const remindAt = startsAt == null ? null : getReminderTime(startsAt, now);
       if (remindAt == null) throw new Error('This event is no longer available for reminders.');
-      const reminder = { eventId, eventDate: date, remindAt, startsAt, title: getNotificationEventTitle(event) };
+      const reminder = { policy: 2, eventId, eventDate: date, remindAt, startsAt, title: getNotificationEventTitle(event) };
       const localId = date === (event.startDate ?? event.start_date) ? eventId : key;
       if (!saveReminders({ ...loadReminders(), [localId]: reminder })) throw new Error('Could not save the reminder.');
       toast.info('In-app reminder saved. Enable Notifications for reminders when the site is closed.');
@@ -283,15 +286,32 @@ export default function useRemindMe(event) {
   const date = eventOccurrence(event);
   const reminder = personal.reminders.find(row => row.eventId === String(event?.id) && row.eventDate === date);
 
+  const start = getEventStartInstant(event, date);
+  const [, refreshWindow] = useState(0);
+  useEffect(() => {
+    let timer;
+    function updateAtCutoff() {
+      const delay = start - REMINDER_MINIMUM_MS - Date.now() + 1;
+      if (delay <= 0) {
+        refreshWindow(version => version + 1);
+        return;
+      }
+      timer = setTimeout(updateAtCutoff, Math.min(delay, MAX_TIMER_DELAY));
+    }
+    if (start != null && start - Date.now() >= REMINDER_MINIMUM_MS) updateAtCutoff();
+    return () => clearTimeout(timer);
+  }, [start]);
+  const unavailableReason = getReminderUnavailableReason(event, date);
+
   async function toggleReminder() {
     try {
       if (reminder) await personal.cancel(reminder);
-      else await personal.save(event, date);
+      else if (!getReminderUnavailableReason(event, date)) await personal.save(event, date);
     } catch (error) {
       toast.error(error.message);
     }
   }
 
   return { isReminded: Boolean(reminder), toggleReminder,
-    canRemind: getReminderStart(event && { ...event, startDate: date }) != null };
+    canRemind: !unavailableReason, unavailableReason };
 }
