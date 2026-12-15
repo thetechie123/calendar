@@ -4,7 +4,6 @@ import { createClient } from '@supabase/supabase-js';
 import { processDueReminders } from '../../../processPersonalReminders.mjs';
 import { processEventNotifications } from '../../../processEventNotifications.mjs';
 import { processPendingAdminNotifications } from '../../../processAdminNotifications.mjs';
-import { sendClaimedPush } from '../../../pushDispatcher.mjs';
 import { runNotificationLanes } from './lanes.mjs';
 
 const STAGING_URL = 'https://ygdcbtjkzwoslpijuqxw.supabase.co';
@@ -60,17 +59,14 @@ Deno.serve(async req => {
     .select('id').eq('id', subscriptionId).eq('endpoint', fixtureEndpoint).eq('is_active', true).maybeSingle();
   if (fixtureError || !fixture) return Response.json({ error: 'Synthetic recipient unavailable.' }, { status: 503 });
   const runId = crypto.randomUUID();
-  const send = (db: typeof client, sub: { id: string; endpoint: string }, payload: { type: string; tag: string }, ttl?: number) =>
-    sendClaimedPush(db, sub, payload, ttl, async () => {
-      if (sub.id !== subscriptionId || sub.endpoint !== fixtureEndpoint) {
-        throw Object.assign(new Error('Unexpected rehearsal recipient.'), { statusCode: 400 });
-      }
-      const { data, error } = await client.rpc('record_release12_rehearsal_delivery', {
-        p_run: runId, p_subscription: subscriptionId, p_type: payload.type, p_tag: payload.tag,
-      });
-      if (error || !data) throw new Error('Mock receipt could not be recorded.');
-      if (data === 'retryable') throw Object.assign(new Error('Synthetic throttling.'), { statusCode: 429 });
+  const send = async (_db: typeof client, sub: { id: string; endpoint: string }, payload: { type: string; tag: string }) => {
+    if (sub.id !== subscriptionId || sub.endpoint !== fixtureEndpoint) return 'failed';
+    const { data, error } = await client.rpc('record_release12_rehearsal_delivery', {
+      p_run: runId, p_subscription: subscriptionId, p_type: payload.type, p_tag: payload.tag,
     });
+    if (error || (data !== 'accepted' && data !== 'retryable')) return 'unknown';
+    return data;
+  };
   const signal = AbortSignal.timeout(35_000);
   const ready = async () => true;
   const srivari = { client, siteOrigin: 'https://staging.example.invalid', ready, send, signal, limit: 32, subscriptionId, eventPrefix };
@@ -96,10 +92,10 @@ Deno.serve(async req => {
   const elapsedCpu = initialCpu && finalCpu
     ? finalCpu.user + finalCpu.system - initialCpu.user - initialCpu.system : null;
   const metrics = {
-    ...summary, runId, scenario: scenario ?? (Number.isFinite(tick) ? 'cron' : 'manual'),
+    ...summary, runId, mockVersion: 2, scenario: scenario ?? (Number.isFinite(tick) ? 'cron' : 'manual'),
     startedAt: new Date(started).toISOString(), tickAt: Number.isFinite(tick) ? new Date(tick).toISOString() : null,
     startDelayMs: Number.isFinite(tick) ? started - tick : null,
-    cpuUs: elapsedCpu, memory: Deno.memoryUsage(), dbRequests: dbRequests + 1,
+    cpuUs: (elapsedCpu ?? 0) > 0 ? elapsedCpu : null, memory: Deno.memoryUsage(), dbRequests: dbRequests + 1,
   };
   const receipt = await client.rpc('record_release12_rehearsal_run', { p_report: metrics });
   console.info(JSON.stringify({ ...metrics, metricsRecorded: !receipt.error }));
