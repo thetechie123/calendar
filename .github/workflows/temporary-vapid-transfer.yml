@@ -1,0 +1,177 @@
+# Proposal only. Keep outside .github/workflows until separately approved.
+name: Temporary production VAPID secret transfer
+
+on:
+  workflow_dispatch:
+    inputs:
+      owner_approved:
+        description: Owner approved one write to the production Edge secrets store
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tirumala-production-vapid-transfer
+  cancel-in-progress: false
+
+jobs:
+  transfer:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'thetechie123/calendar' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      inputs.owner_approved == true
+    environment:
+      name: production-vapid-transfer
+      deployment: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Reject runner debug mode
+        if: runner.debug == '1'
+        shell: bash
+        run: |
+          printf '%s\n' 'FAILED DEBUG_ENABLED'
+          exit 1
+
+      - name: Set up pinned Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '22.24.0'
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Verify and provision the existing key
+        shell: bash
+        env:
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          SUPABASE_VAPID_TRANSFER_PAT: ${{ secrets.SUPABASE_VAPID_TRANSFER_PAT }}
+          NODE_OPTIONS: ''
+          NODE_DEBUG: ''
+          NODE_DEBUG_NATIVE: ''
+          NODE_TLS_REJECT_UNAUTHORIZED: '1'
+          NODE_USE_ENV_PROXY: '0'
+        run: |
+          set +x
+          ulimit -c 0
+          exec node - <<'VAPID_TRANSFER'
+          'use strict';
+          
+          const { createECDH, createHash, timingSafeEqual } = require('node:crypto');
+          
+          const target = Object.freeze({
+            project: 'rjdltvopbejhvbheindb',
+            endpoint: 'https://api.supabase.com/v1/projects/rjdltvopbejhvbheindb/secrets',
+            fingerprint: '9c37a816bffedaa88ffb0359fbfa8c6c08709a0cca642489f0b97b936f0980be',
+            name: 'VAPID_PRIVATE_KEY',
+          });
+          
+          function checkSigner(privateKey, expectedFingerprint) {
+            if (typeof privateKey !== 'string' || !privateKey.trim()) {
+              return { result: 'FAILED KEY_MISSING' };
+            }
+            const encoded = privateKey.trim();
+            if (!/^[A-Za-z0-9_-]{43}=?$/.test(encoded)) {
+              return { result: 'FAILED KEY_INVALID' };
+            }
+            const canonical = encoded.replace(/=$/, '');
+            const scalar = Buffer.from(canonical, 'base64url');
+            try {
+              if (scalar.length !== 32 || scalar.toString('base64url') !== canonical) {
+                return { result: 'FAILED KEY_INVALID' };
+              }
+          
+              const signer = createECDH('prime256v1');
+              signer.setPrivateKey(scalar);
+              const publicPoint = signer.getPublicKey(undefined, 'uncompressed');
+              if (publicPoint.length !== 65 || publicPoint[0] !== 0x04) {
+                return { result: 'FAILED KEY_INVALID' };
+              }
+              const actual = createHash('sha256').update(publicPoint).digest();
+              const expected = Buffer.from(expectedFingerprint, 'hex');
+              return timingSafeEqual(actual, expected)
+                ? { value: canonical }
+                : { result: 'FAILED FINGERPRINT_MISMATCH' };
+            } catch {
+              return { result: 'FAILED KEY_INVALID' };
+            } finally {
+              scalar.fill(0);
+            }
+          }
+          
+          async function transfer({
+            project, endpoint, expectedFingerprint, privateKey, managementToken, request, timeoutMs,
+          }) {
+            if (project !== target.project || endpoint !== target.endpoint) {
+              return 'FAILED TARGET_REJECTED';
+            }
+            if (typeof expectedFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(expectedFingerprint)) {
+              return 'FAILED REFERENCE_INVALID';
+            }
+            if (typeof managementToken !== 'string' || !/^sbp_fc[A-Za-z0-9._~-]{10,506}$/.test(managementToken)) {
+              return 'FAILED TOKEN_MISSING_OR_INVALID';
+            }
+          
+            const signer = checkSigner(privateKey, expectedFingerprint);
+            if (signer.result) return signer.result;
+          
+            const signal = AbortSignal.timeout(timeoutMs);
+            try {
+              const response = await request(endpoint, {
+                method: 'POST',
+                redirect: 'manual',
+                signal,
+                headers: {
+                  'Authorization': 'Bearer ' + managementToken,
+                  'Content-Type': 'application/json',
+                  'Accept': 'application/json',
+                },
+                body: JSON.stringify([{ name: target.name, value: signer.value }]),
+              });
+              const { status, redirected, url } = response;
+              if (response.body) void response.body.cancel().catch(() => {});
+              if (redirected || (status >= 300 && status < 400)) {
+                return 'FAILED REDIRECT_REJECTED';
+              }
+              if (url !== target.endpoint) return 'FAILED RESPONSE_TARGET_REJECTED';
+              if (status === 201) return 'SUCCESS SECRET_CREATED';
+              if (Number.isInteger(status) && status >= 400 && status < 600) {
+                return 'FAILED HTTP_' + status;
+              }
+              return 'FAILED UNEXPECTED_RESPONSE';
+            } catch {
+              return signal.aborted ? 'FAILED TIMEOUT' : 'FAILED NETWORK_ERROR';
+            }
+          }
+          
+          // Workflow entrypoint
+          async function main() {
+            const privateKey = process.env.VAPID_PRIVATE_KEY;
+            const managementToken = process.env.SUPABASE_VAPID_TRANSFER_PAT;
+            delete process.env.VAPID_PRIVATE_KEY;
+            delete process.env.SUPABASE_VAPID_TRANSFER_PAT;
+          
+            const result = process.version === 'v22.24.0'
+              ? await transfer({
+                project: target.project,
+                endpoint: target.endpoint,
+                expectedFingerprint: target.fingerprint,
+                privateKey,
+                managementToken,
+                request: globalThis.fetch,
+                timeoutMs: 12000,
+              })
+              : 'FAILED TOOLCHAIN_VERSION';
+            process.stdout.write(result + '\n');
+            process.exitCode = result === 'SUCCESS SECRET_CREATED' ? 0 : 1;
+          }
+          
+          main().catch(() => {
+            process.stdout.write('FAILED INTERNAL_ERROR\n');
+            process.exitCode = 1;
+          });
+          VAPID_TRANSFER
