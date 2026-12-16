@@ -67,10 +67,7 @@ export async function processPendingAdminNotifications({
     const { data: pendingNotifs, error: fetchErr } = await queue;
 
     if (fetchErr) {
-      console.error(
-        "[ADMIN PUSH ERROR] Failed to fetch pending notifications:",
-        fetchErr.message || fetchErr
-      );
+      console.error("[ADMIN PUSH ERROR] Failed to fetch pending notifications.");
       return result(false, 'outbox_read');
     }
 
@@ -190,8 +187,8 @@ export async function processPendingAdminNotifications({
       );
     }
     return result(completed && !signal?.aborted, signal?.aborted ? 'deadline' : completed ? undefined : 'dispatch_error');
-  } catch (err) {
-    console.error("[ADMIN PUSH UNHANDLED ERROR]:", err.message || err);
+  } catch {
+    console.error("[ADMIN PUSH ERROR] Notification queue processing failed.");
     return result(false, 'dispatch_error');
   }
 }

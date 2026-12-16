@@ -32,8 +32,8 @@ Deno.serve(async req => {
   const { client, count } = createNotificationDatabase(origin, key, schema);
   const endpointPrefix = 'https://fcm.googleapis.com/fcm/send/' + eventPrefix + 'mock-';
   const { data: fixtures, error: fixtureError } = await client.from('push_subscriptions')
-    .select('id,endpoint').like('endpoint', endpointPrefix + '%').eq('is_active', true).limit(65);
-  if (fixtureError || !fixtures?.length || fixtures.length > 64 || !fixtures.some(row => row.id === subscriptionId)) {
+    .select('id,endpoint').like('endpoint', endpointPrefix + '%').eq('is_active', true).limit(129);
+  if (fixtureError || !fixtures?.length || fixtures.length > 128 || !fixtures.some(row => row.id === subscriptionId)) {
     return Response.json({ error: 'staging_fixtures_unavailable' }, { status: 503 });
   }
   const recipients = new Map(fixtures.map(row => [row.id, row.endpoint]));
@@ -47,7 +47,7 @@ Deno.serve(async req => {
     if (error || (data !== 'accepted' && data !== 'retryable')) return 'unknown';
     return data;
   };
-  const signal = AbortSignal.timeout(38_000);
+  const signal = AbortSignal.timeout(29_000);
   const ready = async () => true;
   const siteOrigin = 'https://staging.example.invalid';
   const eventOptions = { client, siteOrigin, ready, send, signal, limit: 32, recipientBudget: 64, eventBudget: 512, eventPrefix,

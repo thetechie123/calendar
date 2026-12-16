@@ -301,7 +301,9 @@ test('scheduler CLI reports an unavailable database instead of a successful exit
     await assert.rejects(promisify(execFile)(process.execPath, [
       '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
       fileURLToPath(new URL('../' + filename, import.meta.url)),
-    ], { timeout: 15_000 }), error => error.code === 1 && (error.stderr.includes('Synthetic database outage') || error.stderr.includes('worker execution failed')));
+    ], { timeout: 15_000 }), error => error.code === 1
+      && /Could not read Srivari events|Failed to fetch pending notifications/.test(error.stderr)
+      && !error.stderr.includes('Synthetic database outage'));
   }
 });
 

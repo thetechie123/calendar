@@ -16,9 +16,9 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
   SELECT CASE WHEN btrim(e.title) COLLATE "C" ~ '[A-Za-z]' AND
       btrim(e.title) COLLATE "C" !~ '[^ -~‘’“”–—…₹]' THEN left(btrim(e.title), 180)
     ELSE 'Calendar event' END,
-    (e.start_date + e.start_time) AT TIME ZONE 'Asia/Kolkata'
+    (p_day + e.start_time) AT TIME ZONE 'Asia/Kolkata'
   FROM public.events e
-  WHERE e.id = p_event_id AND p_day = e.start_date
+  WHERE e.id = p_event_id AND e.start_date::text = to_char(p_day, 'YYYY-MM-DD')
     AND e.start_time < time '24:00' AND coalesce(e.timing_source, '') NOT IN ('default', 'unknown')
     AND e.is_cancelled IS NOT TRUE
     AND e.id NOT IN ('ttd-2026-12-20', 'ttd-2026-12-vaikunta-ekadasi-spells', 'ttd-2026-12-vaikuntha-dwara-dec22-29')
@@ -278,9 +278,11 @@ DECLARE
   day date;
 BEGIN
   IF p_type = 'event_30min' THEN
-    SELECT e.start_date INTO day FROM public.events e
+    day := (p_start AT TIME ZONE 'Asia/Kolkata')::date;
+    PERFORM 1 FROM public.events e
       WHERE e.id = p_event_id AND e.temple_id = 'tirumala-main'
         AND e.notification_eligible IS TRUE AND e.is_cancelled IS NOT TRUE FOR SHARE;
+    IF NOT FOUND THEN RETURN false; END IF;
     SELECT e.starts_at INTO canonical_start FROM push_security.reminder_event(p_event_id, day) e;
     IF canonical_start IS NULL OR canonical_start IS DISTINCT FROM p_start
       OR p_entity IS DISTINCT FROM p_event_id || '_' || to_char(day, 'YYYY-MM-DD')

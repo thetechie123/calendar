@@ -44,7 +44,13 @@ LANGUAGE sql STABLE SET search_path = '' AS $$
     (p_day + CASE WHEN e.id = 'ttd-2026-12-20' THEN time '00:00'
       ELSE coalesce(e.start_time, time '07:00') END) AT TIME ZONE 'Asia/Kolkata'
   FROM public.events e
-  WHERE e.id = p_event_id AND p_day BETWEEN e.start_date AND coalesce(e.end_date, e.start_date)
+  CROSS JOIN LATERAL (
+    SELECT CASE WHEN e.start_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                 AND pg_input_is_valid(e.start_date::text, 'date') THEN e.start_date::date END AS starts_on,
+           CASE WHEN e.end_date::text ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                 AND pg_input_is_valid(e.end_date::text, 'date') THEN e.end_date::date END AS ends_on
+  ) bounds
+  WHERE e.id = p_event_id AND p_day BETWEEN bounds.starts_on AND coalesce(bounds.ends_on, bounds.starts_on)
     AND e.is_cancelled IS NOT TRUE
     AND e.id NOT IN ('ttd-2026-12-vaikunta-ekadasi-spells', 'ttd-2026-12-vaikuntha-dwara-dec22-29')
     AND coalesce(e.title, '') !~* '^tirumala vaikunth?a ekadasi 5[-– ]spell seva[[:space:]]*&[[:space:]]*darshan window';

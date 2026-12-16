@@ -1,4 +1,4 @@
-import { cronRequest, exactProjectOrigin, httpsOrigin, isDispatcherCredential } from '../_shared/notification-request.mjs';
+import { signedCronRequest, exactProjectOrigin, httpsOrigin, isDispatcherCredential } from '../_shared/notification-request.mjs';
 import { createNotificationDatabase } from '../_shared/notification-database.ts';
 import { processDueReminders } from '../../../processPersonalReminders.mjs';
 import { processEventNotifications } from '../../../processEventNotifications.mjs';
@@ -33,7 +33,9 @@ export function productionHandler(env: Env, options: {
   };
   return async (req: Request) => {
     const started = now();
-    const auth = cronRequest(req, env('NOTIFICATION_CRON_SECRET'), { now: started });
+    const auth = signedCronRequest(req, env('NOTIFICATION_CRON_SECRET'), {
+      origin: httpsOrigin(env('NOTIFICATION_PRODUCTION_PROJECT_URL')), now: started,
+    });
     if (auth.response) return auth.response;
 
     const origin = exactProjectOrigin(env('SUPABASE_URL'), env('NOTIFICATION_PRODUCTION_PROJECT_URL'));
@@ -59,9 +61,15 @@ export function productionHandler(env: Env, options: {
     // Leave time for one in-flight claim, provider request, metadata update and acknowledgement.
     const signal = AbortSignal.timeout(29_000);
     const { client, count } = createNotificationDatabase(origin, key, 'public', options.databaseFetch);
-    const { data, error } = await client.rpc('authorize_notification_dispatcher', { p_origin: origin, p_token: activation });
+    const { data, error } = await client.rpc('authorize_notification_dispatcher', {
+      p_origin: origin, p_token: activation, p_tick: auth.timestamp,
+    });
     if (error) return unavailable('activation_rpc_failed');
-    if (data !== true) return unavailable('inactive_dispatcher');
+    if (data === 'duplicate') {
+      console.info(JSON.stringify({ event: 'notification_dispatcher_duplicate', tickAt: auth.timestamp }));
+      return Response.json({ outcome: 'duplicate_tick' });
+    }
+    if (data !== 'claimed') return unavailable('inactive_dispatcher');
 
     const ready = async () => true;
     const send = (db: typeof client, sub: Subscriber, payload: unknown, ttl?: number) =>

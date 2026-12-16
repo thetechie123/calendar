@@ -7,7 +7,8 @@ RETURNS bigint LANGUAGE plpgsql SET search_path = '' AS $$
 DECLARE
   origin text;
   cron_secret text;
-  scheduled_at timestamp with time zone := date_trunc('minute', clock_timestamp(), 'UTC');
+  scheduled_at text := to_char(date_trunc('minute', clock_timestamp(), 'UTC') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  destination_path constant text := '/functions/v1/notification-dispatcher';
 BEGIN
   IF EXISTS (
     SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r(role_name)
@@ -25,11 +26,14 @@ BEGIN
     RAISE EXCEPTION 'Notification cron credential is unavailable';
   END IF;
   RETURN net.http_post(
-    url := origin || '/functions/v1/notification-dispatcher',
+    url := origin || destination_path,
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
-      'x-notification-cron-secret', cron_secret,
-      'x-notification-scheduled-at', to_char(scheduled_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
+      'x-notification-cron-signature', encode(extensions.hmac(
+        convert_to(origin || chr(10) || destination_path || chr(10) || scheduled_at, 'UTF8'),
+        convert_to(cron_secret, 'UTF8'), 'sha256'
+      ), 'hex'),
+      'x-notification-scheduled-at', scheduled_at
     ),
     body := '{}'::jsonb,
     timeout_milliseconds := 55000
@@ -42,6 +46,9 @@ DO $install$
 DECLARE
   job_id bigint;
 BEGIN
+  IF to_regprocedure('extensions.hmac(bytea,bytea,text)') IS NULL THEN
+    RAISE EXCEPTION 'pgcrypto HMAC support in the extensions schema is required';
+  END IF;
   PERFORM 1 FROM push_security.notification_dispatcher_control WHERE singleton AND NOT enabled FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'A disabled dispatcher configuration is required before installing cron';

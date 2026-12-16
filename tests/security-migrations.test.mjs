@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 // Run only against a fresh in-memory PostgreSQL fixture.
 const { PGlite } = await import(process.env.TIRUMALA_PGLITE_MODULE || "@electric-sql/pglite");
 
-const db = new PGlite();
+const db = new PGlite({ extensions: { pgcrypto } });
 const admin = "00000000-0000-4000-8000-000000000001";
 const other = "00000000-0000-4000-8000-000000000002";
 const releaseSql = new URL("../supabase/", import.meta.url);
@@ -428,12 +430,13 @@ try {
   await db.exec(`RESET ROLE;
     ALTER TABLE public.events ALTER COLUMN id TYPE text USING id::text,
       ADD COLUMN title text, ADD COLUMN title_te text,
-      ADD COLUMN start_date date, ADD COLUMN end_date date;
+      ADD COLUMN start_date text, ADD COLUMN end_date text;
     SET TIME ZONE 'America/Los_Angeles';
     INSERT INTO public.events(id,title,title_te,start_date,end_date,start_time) VALUES
       ('reminder-fixture-a','Temple Procession','తెలుగు', (now() AT TIME ZONE 'Asia/Kolkata')::date+3,
         (now() AT TIME ZONE 'Asia/Kolkata')::date+4,'07:30'),
-      ('reminder-fixture-b','తెలుగు','తెలుగు', (now() AT TIME ZONE 'Asia/Kolkata')::date+3,NULL,NULL);
+      ('reminder-fixture-b','తెలుగు','తెలుగు', (now() AT TIME ZONE 'Asia/Kolkata')::date+3,NULL,NULL),
+      ('invalid-date','Malformed date','Malformed date','2026-02-31',NULL,'08:00');
   `);
   await apply(staging, 'personal_event_reminders.sql');
   const token = 'ab'.repeat(32);
@@ -579,6 +582,7 @@ try {
   assert.equal(await scalar("SELECT has_function_privilege('anon','public.claim_srivari_push(text,text,uuid,text,timestamptz)','EXECUTE')"), false);
   await become('anon', null, 'aal1');
   await assert.rejects(saveReminder(occurrence, 'unknown', secondToken, secondEndpoint), { code: 'PT422' });
+  await assert.rejects(saveReminder(occurrence, 'invalid-date', secondToken, secondEndpoint), { code: 'PT422' });
   await assert.rejects(saveReminder(occurrence, 'placeholder', secondToken, secondEndpoint), { code: 'PT422' });
   await assert.rejects(saveReminder(nextOccurrence, 'confirmed', secondToken, secondEndpoint), { code: 'PT422' });
   const lateDate = await value("SELECT start_date::text FROM public.events WHERE id='late'");
@@ -616,12 +620,29 @@ try {
   await db.exec('RESET ROLE');
   assert.deepEqual((await db.query("SELECT status, attempts, extract(epoch FROM remind_at)::float8 AS due FROM push_security.event_reminders WHERE id=$1",
     [revised.id])).rows, [{ status: 'pending', attempts: 1, due: Date.parse(occurrence + 'T08:10:00Z') / 1000 }]);
+  const [upcoming] = (await db.query(`
+    WITH event_clock AS (SELECT (clock_timestamp() AT TIME ZONE 'Asia/Kolkata') + interval '25 minutes' AS local_start)
+    INSERT INTO public.events(id,title,temple_id,start_date,start_time,timing_source,notification_eligible)
+    SELECT 'text-date-upcoming','Scheduled Seva','tirumala-main',local_start::date,local_start::time,'admin',true
+    FROM event_clock RETURNING start_date,((start_date::date+start_time) AT TIME ZONE 'Asia/Kolkata')::text AS starts_at
+  `)).rows;
+  const upcomingSubscription = await scalar('SELECT id FROM public.push_subscriptions WHERE endpoint=$1', [secondEndpoint]);
+  await become('service_role', null, 'aal1');
+  const srivariClaim = start => scalar("SELECT public.claim_srivari_push('event_30min',$1,$2,'text-date-upcoming',$3)",
+    ['text-date-upcoming_' + upcoming.start_date, upcomingSubscription, start]);
+  assert.equal(await srivariClaim(new Date(Date.parse(upcoming.starts_at) + 1000).toISOString()), false);
+  assert.equal(await srivariClaim(upcoming.starts_at), true);
+  assert.equal(await srivariClaim(upcoming.starts_at), false);
+  await db.exec('RESET ROLE');
   await apply(staging, 'notification_dispatcher_activation.sql');
   const host = 'https://fixture-project.supabase.co';
   const activationToken = 'e'.repeat(64);
-  const gate = (origin = host, secret = activationToken) => scalar('SELECT public.authorize_notification_dispatcher($1,$2)', [origin, secret]);
+  const scheduled = await value("SELECT date_trunc('minute',clock_timestamp(),'UTC')::text");
+  const older = await scalar("SELECT ($1::timestamptz - interval '1 minute')::text", [scheduled]);
+  const gate = (origin = host, secret = activationToken, tick = scheduled) =>
+    scalar('SELECT public.authorize_notification_dispatcher($1,$2,$3)', [origin, secret, tick]);
   await become('service_role', null, 'aal1');
-  assert.equal(await gate(), false, 'activation starts disabled');
+  assert.equal(await gate(), 'inactive', 'activation starts disabled');
   await assert.rejects(db.query('SELECT * FROM push_security.notification_dispatcher_control'), { code: '42501' });
   await become('authenticated', admin, 'aal2');
   await assert.rejects(gate(), { code: '42501' });
@@ -631,20 +652,23 @@ try {
     [host, activationToken],
   );
   await become('service_role', null, 'aal1');
-  assert.equal(await gate(), true);
-  assert.equal(await gate('https://wrong-project.supabase.co'), false);
-  assert.equal(await gate(host, 'f'.repeat(64)), false);
+  assert.equal(await gate('https://wrong-project.supabase.co'), 'inactive');
+  assert.equal(await gate(host, 'f'.repeat(64)), 'inactive');
+  assert.deepEqual((await Promise.all([gate(),gate()])).sort(), ['claimed','duplicate']);
+  assert.equal(await gate(host, activationToken, older), 'duplicate');
+  assert.equal(await gate(host, activationToken, '2000-01-01T00:00:00.000Z'), 'inactive');
   await db.exec("RESET ROLE; INSERT INTO public.admin_custom_notifications(title,body,status) VALUES ('Legacy fixture','Keep this announcement queued','pending')");
   await become('service_role', null, 'aal1');
-  assert.equal(await gate(), true, 'administrator backlog cannot interrupt an already active dispatcher');
+  assert.equal(await gate(), 'duplicate', 'administrator backlog cannot interrupt an already active dispatcher');
   assert.deepEqual(await claim(), []);
   await db.exec('RESET ROLE; UPDATE push_security.notification_dispatcher_control SET enabled=false');
   await assert.rejects(db.query('UPDATE push_security.notification_dispatcher_control SET enabled=true'), /Resolve legacy administrator jobs/);
   await db.exec("UPDATE public.admin_custom_notifications SET status='completed' WHERE announcement_id IS NULL");
   assert.equal(await scalar('SELECT remind_at::text FROM push_security.event_reminders WHERE id=$1', [renewed.id]), legacyDue);
-  console.log('PASS production activation, role isolation, legacy outbox guard, and reminder hold');
+  console.log('PASS production activation, duplicate minute rejection, role isolation, legacy outbox guard, and reminder hold');
   await db.exec(`
-    CREATE SCHEMA cron; CREATE SCHEMA net; CREATE SCHEMA vault;
+    CREATE SCHEMA cron; CREATE SCHEMA net; CREATE SCHEMA vault; CREATE SCHEMA extensions;
+    CREATE EXTENSION pgcrypto WITH SCHEMA extensions;
     CREATE TABLE cron.job(jobid bigint GENERATED ALWAYS AS IDENTITY, jobname text UNIQUE, schedule text, command text, active boolean DEFAULT true);
     CREATE FUNCTION cron.schedule(job_name text, schedule text, command text) RETURNS bigint
       LANGUAGE sql AS $$ INSERT INTO cron.job(jobname,schedule,command) VALUES ($1,$2,$3) RETURNING jobid $$;
@@ -673,8 +697,12 @@ try {
   await db.query('SELECT push_security.enqueue_notification_dispatcher()');
   const [notice] = (await db.query('SELECT url,headers,body,timeout_ms FROM net.http_request_queue')).rows;
   assert.equal(notice.url, host + '/functions/v1/notification-dispatcher');
-  assert.equal(notice.headers['x-notification-cron-secret'], cronToken);
-  assert.match(notice.headers['x-notification-scheduled-at'], /T\d{2}:\d{2}:00\.000Z$/);
+  assert.equal(notice.headers['x-notification-cron-secret'], undefined);
+  const signedAt = notice.headers['x-notification-scheduled-at'];
+  assert.match(signedAt, /T\d{2}:\d{2}:00\.000Z$/);
+  const expectedSignature = createHmac('sha256',cronToken)
+    .update(host+'\n/functions/v1/notification-dispatcher\n'+signedAt).digest('hex');
+  assert.equal(notice.headers['x-notification-cron-signature'], expectedSignature);
   assert.deepEqual(notice.body, {});
   assert.equal(notice.timeout_ms, 55_000);
   await db.exec('GRANT SELECT ON vault.decrypted_secrets TO service_role');

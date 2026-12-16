@@ -41,8 +41,8 @@ export async function initWebPush() {
       const ecdh = crypto.createECDH("prime256v1");
       ecdh.setPrivateKey(Buffer.from(VAPID_PRIVATE_KEY, "base64url"));
       VAPID_PUBLIC_KEY = ecdh.getPublicKey().toString("base64url");
-    } catch (e) {
-      console.warn("[PUSH MODULE WARNING] Could not derive public key from private key:", e.message);
+    } catch {
+      console.warn("[PUSH MODULE WARNING] Could not derive the VAPID public key.");
     }
   }
 
@@ -61,8 +61,8 @@ export async function initWebPush() {
     );
     isVapidConfigured = true;
     return true;
-  } catch (err) {
-    console.warn("[PUSH MODULE WARNING] web-push library or VAPID keys unconfigured:", err.message);
+  } catch {
+    console.warn("[PUSH MODULE WARNING] Web Push VAPID configuration failed.");
     return false;
   }
 }
@@ -137,7 +137,7 @@ export async function dispatchWebPushNotification({
         .eq("is_active", true);
 
       if (fetchError) {
-        console.error("Error fetching active push subscriptions:", fetchError);
+        console.error("Could not read active push subscriptions.");
         return { success: false, error: fetchError };
       }
       subscriptions = rawSubs || [];
@@ -206,7 +206,7 @@ export async function dispatchWebPushNotification({
             skippedCount++;
             continue;
           }
-          console.error(`Claim error for sub ${sub.id}:`, directInsertErr);
+          console.error("Could not claim a push delivery.");
           failedCount++;
           continue;
         }
@@ -235,7 +235,9 @@ export async function dispatchWebPushNotification({
           .eq("id", sub.id);
       } catch (pushErr) {
         const statusCode = pushErr.statusCode;
-        console.error(`Push delivery failed for sub ${sub.id} (HTTP ${statusCode || "unavailable"}).`);
+        const reportedStatus = Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+          ? statusCode : "unavailable";
+        console.error(`Push delivery failed (HTTP ${reportedStatus}).`);
 
         // 3. Dead Subscription Cleanup on 404 or 410
         if (statusCode === 404 || statusCode === 410) {
@@ -269,7 +271,7 @@ export async function dispatchWebPushNotification({
       failedCount,
     };
   } catch (err) {
-    console.error("Unhandled error in dispatchWebPushNotification:", err);
+    console.error("Push dispatch could not finish.");
     return { success: false, error: err };
   }
 }

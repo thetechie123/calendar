@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import webPush from 'web-push';
 import { productionHandler } from './production.ts';
 
@@ -6,9 +7,13 @@ const origin = 'https://test-only.supabase.co';
 const secret = 'a'.repeat(64);
 const activation = 'b'.repeat(64);
 const instant = Date.parse('2027-01-01T10:00:00.000Z');
-const request = (token = secret, at = instant, method = 'POST') => new Request('https://test.invalid/functions/v1/notification-dispatcher', {
+const signedPath = '/functions/v1/notification-dispatcher';
+const sign = (token: string, at: string, project = origin) =>
+  createHmac('sha256', token).update(project + '\n' + signedPath + '\n' + at).digest('hex');
+const request = (token = secret, at = instant, method = 'POST', signedAt = new Date(at).toISOString(), project = origin) =>
+  new Request('https://test.invalid' + signedPath, {
   method, headers: {
-    'x-notification-cron-secret': token, 'x-notification-scheduled-at': new Date(at).toISOString(),
+    'x-notification-cron-signature': sign(token, signedAt, project), 'x-notification-scheduled-at': new Date(at).toISOString(),
     authorization: 'Bearer untrusted-from-request',
   },
 });
@@ -28,12 +33,14 @@ Deno.test('cron auth rejects invalid, stale and future requests before I/O', asy
   const unavailable: typeof fetch = async () => assert.fail('unauthorized I/O');
   const handler = productionHandler(environment(), { now: () => instant, databaseFetch: unavailable, providerFetch: unavailable });
   assert.equal((await handler(request('a'.repeat(63)))).status, 401);
-  assert.equal((await handler(request(secret, instant-120_001))).status, 409);
-  assert.equal((await handler(request(secret, instant+30_001))).status, 409);
+  assert.equal((await handler(request(secret, instant-180_000))).status, 409);
+  assert.equal((await handler(request(secret, instant+60_000))).status, 409);
+  assert.equal((await handler(request(secret, instant, 'POST', new Date(instant - 60_000).toISOString()))).status, 401);
+  assert.equal((await handler(request(secret, instant, 'POST', new Date(instant).toISOString(), 'https://wrong.supabase.co'))).status, 401);
   assert.equal((await handler(request(secret, instant, 'GET'))).status, 405);
   assert.equal((await handler(new Request('https://example.invalid', { method: 'POST', headers: {
     'x-notification-cron-secret': secret,
-  }}))).status, 400);
+  }}))).status, 401);
 });
 
 Deno.test('wrong environment, project mismatch, disabled database or reused secret blocks dispatch', async () => {
@@ -59,7 +66,7 @@ Deno.test('wrong environment, project mismatch, disabled database or reused secr
       assert.equal(url.pathname, '/rest/v1/rpc/authorize_notification_dispatcher');
       assert.equal(headers.get('authorization'), 'Bearer synthetic-service-key');
       assert.equal(headers.get('content-profile'), 'public');
-      assert.deepEqual(JSON.parse(String(init?.body)), { p_origin: origin, p_token: activation });
+      assert.deepEqual(JSON.parse(String(init?.body)), { p_origin: origin, p_token: activation, p_tick: new Date(instant).toISOString() });
       checks++;
       return Response.json(false);
     },
@@ -110,7 +117,7 @@ Deno.test('production uses unscoped bounded queues, isolates faults, and encrypt
       visited.add(name);
       const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
       switch (name) {
-        case 'authorize_notification_dispatcher': return Response.json(true);
+        case 'authorize_notification_dispatcher': return Response.json('claimed');
         case 'claim_due_event_reminders':
           assert.deepEqual(body, { p_limit: 16 });
           return Response.json([{ id: 'reminder', token: 'synthetic-token' }]);
@@ -141,4 +148,26 @@ Deno.test('production uses unscoped bounded queues, isolates faults, and encrypt
   assert.ok(visited.has('finish_event_reminder_send'));
   assert.equal(providerCalls, 1);
   assert.equal(eventCalls, 1);
+});
+
+Deno.test('parallel authorized copies of a minute can process only one set of queues', async () => {
+  let gates = 0;
+  const actions: string[] = [];
+  const handler = productionHandler(environment(), {
+    now: () => instant,
+    databaseFetch: async (input) => {
+      const name = new URL(String(input)).pathname.split('/').at(-1)!;
+      if (name === 'authorize_notification_dispatcher') {
+        return Response.json(gates++ === 0 ? 'claimed' : 'duplicate');
+      }
+      actions.push(name);
+      return Response.json([]);
+    },
+    providerFetch: async () => assert.fail('no recipients were claimed'),
+  });
+  const responses = await Promise.all([handler(request()), handler(request())]);
+  assert.ok(responses.every(response => response.status === 200));
+  const outcomes = await Promise.all(responses.map(response => response.json()));
+  assert.equal(outcomes.filter(result => result.outcome === 'duplicate_tick').length, 1);
+  assert.deepEqual(actions.sort(), ['admin_custom_notifications', 'claim_due_event_reminders', 'events']);
 });

@@ -121,7 +121,7 @@ export async function processEventNotifications(overrideNowDate = null, options 
     if (options.eventPrefix) query.like('id', options.eventPrefix + '%');
     const { data, error } = await query;
     if (error) {
-      console.error('Could not read Srivari events:', error.message);
+      console.error('Could not read Srivari events.');
       return { success: false };
     }
     events.push(...data);
