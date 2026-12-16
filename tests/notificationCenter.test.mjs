@@ -496,6 +496,25 @@ test('reminder dispatcher isolates jobs and preserves late, failed, retryable an
   });
 });
 
+test('deadline after a personal reminder claim records a retry only when transport has not started', async () => {
+  const key = { id: 'deadline', token: 'deadline' };
+  const { client, outcomes } = reminderQueue([key], new Map([[key.id, { data: reminderJob }]]));
+  const controller = new AbortController();
+  const result = await processDueReminders({
+    client: { rpc: async (name, params) => {
+      const response = await client.rpc(name, params);
+      if (name === 'begin_event_reminder_send') controller.abort();
+      return response;
+    } },
+    signal: controller.signal,
+    siteOrigin: 'https://example.test',
+    send: async () => assert.fail('transport started after deadline'),
+  });
+  assert.equal(result.reason, 'deadline');
+  assert.equal(result.outcomes.retryable, 1);
+  assert.deepEqual(outcomes, [{ p_id: key.id, p_token: key.token, p_outcome: 'retryable' }]);
+});
+
 test('renewing a missing browser endpoint retires the verified old subscription before registering the replacement', async () => {
   const old = 'https://fcm.googleapis.com/fcm/send/old-fixture';
   const replacement = 'https://fcm.googleapis.com/fcm/send/replacement-fixture';

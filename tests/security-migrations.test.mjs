@@ -616,6 +616,71 @@ try {
   await db.exec('RESET ROLE');
   assert.deepEqual((await db.query("SELECT status, attempts, extract(epoch FROM remind_at)::float8 AS due FROM push_security.event_reminders WHERE id=$1",
     [revised.id])).rows, [{ status: 'pending', attempts: 1, due: Date.parse(occurrence + 'T08:10:00Z') / 1000 }]);
+  await apply(staging, 'notification_dispatcher_activation.sql');
+  const host = 'https://fixture-project.supabase.co';
+  const activationToken = 'e'.repeat(64);
+  const gate = (origin = host, secret = activationToken) => scalar('SELECT public.authorize_notification_dispatcher($1,$2)', [origin, secret]);
+  await become('service_role', null, 'aal1');
+  assert.equal(await gate(), false, 'activation starts disabled');
+  await assert.rejects(db.query('SELECT * FROM push_security.notification_dispatcher_control'), { code: '42501' });
+  await become('authenticated', admin, 'aal2');
+  await assert.rejects(gate(), { code: '42501' });
+  await db.exec("RESET ROLE; UPDATE public.admin_custom_notifications SET status='completed' WHERE announcement_id IS NULL");
+  await db.query(
+    'INSERT INTO push_security.notification_dispatcher_control(project_origin,activation_digest,enabled) VALUES ($1,sha256(convert_to($2,\'UTF8\')),true)',
+    [host, activationToken],
+  );
+  await become('service_role', null, 'aal1');
+  assert.equal(await gate(), true);
+  assert.equal(await gate('https://wrong-project.supabase.co'), false);
+  assert.equal(await gate(host, 'f'.repeat(64)), false);
+  await db.exec("RESET ROLE; INSERT INTO public.admin_custom_notifications(title,body,status) VALUES ('Legacy fixture','Keep this announcement queued','pending')");
+  await become('service_role', null, 'aal1');
+  assert.equal(await gate(), true, 'administrator backlog cannot interrupt an already active dispatcher');
+  assert.deepEqual(await claim(), []);
+  await db.exec('RESET ROLE; UPDATE push_security.notification_dispatcher_control SET enabled=false');
+  await assert.rejects(db.query('UPDATE push_security.notification_dispatcher_control SET enabled=true'), /Resolve legacy administrator jobs/);
+  await db.exec("UPDATE public.admin_custom_notifications SET status='completed' WHERE announcement_id IS NULL");
+  assert.equal(await scalar('SELECT remind_at::text FROM push_security.event_reminders WHERE id=$1', [renewed.id]), legacyDue);
+  console.log('PASS production activation, role isolation, legacy outbox guard, and reminder hold');
+  await db.exec(`
+    CREATE SCHEMA cron; CREATE SCHEMA net; CREATE SCHEMA vault;
+    CREATE TABLE cron.job(jobid bigint GENERATED ALWAYS AS IDENTITY, jobname text UNIQUE, schedule text, command text, active boolean DEFAULT true);
+    CREATE FUNCTION cron.schedule(job_name text, schedule text, command text) RETURNS bigint
+      LANGUAGE sql AS $$ INSERT INTO cron.job(jobname,schedule,command) VALUES ($1,$2,$3) RETURNING jobid $$;
+    CREATE FUNCTION cron.alter_job(job_id bigint, active boolean) RETURNS void
+      LANGUAGE sql AS $$ UPDATE cron.job j SET active=$2 WHERE j.jobid=$1 $$;
+    CREATE TABLE vault.decrypted_secrets(name text PRIMARY KEY, decrypted_secret text);
+    CREATE TABLE net.http_request_queue(id bigint GENERATED ALWAYS AS IDENTITY, url text, headers jsonb, body jsonb, timeout_ms integer);
+    CREATE FUNCTION net.http_post(url text, headers jsonb, body jsonb, timeout_milliseconds integer) RETURNS bigint
+      LANGUAGE sql AS $$ INSERT INTO net.http_request_queue(url,headers,body,timeout_ms) VALUES ($1,$2,$3,$4) RETURNING id $$;
+    UPDATE push_security.notification_dispatcher_control SET enabled=false;
+    GRANT SELECT (headers) ON net.http_request_queue TO authenticated;
+  `);
+  await assert.rejects(apply(staging, 'notification_dispatcher_cron.sql'), /Restrict access to the cron credential/);
+  await db.exec('ROLLBACK; REVOKE SELECT (headers) ON net.http_request_queue FROM authenticated');
+  await apply(staging, 'notification_dispatcher_cron.sql');
+  assert.deepEqual((await db.query('SELECT schedule, command, active FROM cron.job')).rows, [
+    { schedule: '* * * * *', command: 'SELECT push_security.enqueue_notification_dispatcher()', active: false },
+  ]);
+  assert.equal(await scalar('SELECT push_security.enqueue_notification_dispatcher()'), null);
+  assert.equal(await scalar('SELECT count(*)::int FROM net.http_request_queue'), 0);
+  assert.equal(await scalar("SELECT has_function_privilege('service_role','push_security.enqueue_notification_dispatcher()','EXECUTE')"), false);
+  await db.exec('UPDATE push_security.notification_dispatcher_control SET enabled=true');
+  await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /credential is unavailable/);
+  const cronToken = 'c'.repeat(64);
+  await db.query("INSERT INTO vault.decrypted_secrets VALUES ('tirumala_notification_cron_secret',$1)", [cronToken]);
+  await db.query('SELECT push_security.enqueue_notification_dispatcher()');
+  const [notice] = (await db.query('SELECT url,headers,body,timeout_ms FROM net.http_request_queue')).rows;
+  assert.equal(notice.url, host + '/functions/v1/notification-dispatcher');
+  assert.equal(notice.headers['x-notification-cron-secret'], cronToken);
+  assert.match(notice.headers['x-notification-scheduled-at'], /T\d{2}:\d{2}:00\.000Z$/);
+  assert.deepEqual(notice.body, {});
+  assert.equal(notice.timeout_ms, 55_000);
+  await db.exec('GRANT SELECT ON vault.decrypted_secrets TO service_role');
+  await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /Restrict access to the cron credential/);
+  assert.equal(await scalar('SELECT count(*)::int FROM net.http_request_queue'), 1);
+  console.log('PASS disabled cron installation, credential access guard, and scoped minute request');
   console.log('PASS revised reminders preserve legacy schedules and enforce canonical timing, cutoff, retargeting and cancellation');
 } finally {
   await db.close();

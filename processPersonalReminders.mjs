@@ -14,8 +14,9 @@ async function rpc(client, name, params) {
   return data;
 }
 
-export async function processDueReminders({ client, siteOrigin, send = sendClaimedPush, signal, subscriptionId }) {
-  const params = { p_limit: BATCH_SIZE };
+export async function processDueReminders({ client, siteOrigin, send = sendClaimedPush, signal, subscriptionId = /** @type {string | undefined} */ (undefined), limit = BATCH_SIZE }) {
+  if (signal?.aborted) return { success: false, reason: 'deadline' };
+  const params = { p_limit: limit };
   if (subscriptionId) params.p_subscription_id = subscriptionId;
   const claims = await rpc(client, 'claim_due_event_reminders', params);
   const results = await Promise.allSettled(claims.map(async ({ id, token }) => {
@@ -26,8 +27,9 @@ export async function processDueReminders({ client, siteOrigin, send = sendClaim
 
     const path = eventNotificationPath(job.eventId, job.eventDate);
     const ttl = Math.floor((Date.parse(job.expiresAt) - Date.now()) / 1000);
-    let outcome = 'expired';
-    if (path && ttl > 0) {
+    // A timeout after the durable send transition is safe to retry only if transport has not started.
+    let outcome = path && ttl > 0 && signal?.aborted ? 'retryable' : 'expired';
+    if (path && ttl > 0 && !signal?.aborted) {
       const payload = {
         type: 'personal_reminder',
         title: 'Tirumala Event Reminder',
@@ -54,7 +56,7 @@ export async function processDueReminders({ client, siteOrigin, send = sendClaim
     if (result.status === 'rejected') errors++;
     else if (Object.hasOwn(outcomes, result.value)) outcomes[result.value]++;
   }
-  return { claimed: claims.length, errors, outcomes };
+  return { claimed: claims.length, errors, outcomes, ...(signal?.aborted ? { success: false, reason: 'deadline' } : {}) };
 }
 
 async function run() {

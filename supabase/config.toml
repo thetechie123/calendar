@@ -416,3 +416,7 @@ enabled = true
 [functions.notification-dispatcher]
 verify_jwt = false
 import_map = "./functions/notification-dispatcher/deno.json"
+
+[functions.notification-dispatcher-staging]
+verify_jwt = false
+import_map = "./functions/notification-dispatcher-staging/deno.json"

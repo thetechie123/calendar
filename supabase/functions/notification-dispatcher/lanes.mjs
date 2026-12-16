@@ -7,7 +7,7 @@ export async function runNotificationLanes(lanes) {
       const ok = result !== false && result?.success !== false && !result?.errors;
       return [name, { ok, elapsedMs: Date.now() - start, result }];
     } catch {
-      return [name, { ok: false, elapsedMs: Date.now() - start }];
+      return [name, { ok: false, elapsedMs: Date.now() - start, reason: 'lane_exception' }];
     }
   }));
   return {

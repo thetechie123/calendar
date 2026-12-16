@@ -8,7 +8,7 @@ async function attemptAnnouncement({ supabase, id, send, batchSize, signal, site
   const token = globalThis.crypto.randomUUID();
   const { data: announcement, error } = await supabase.rpc("begin_announcement_dispatch", { p_id: id, p_token: token });
   if (error) throw new Error("Could not claim announcement dispatch.");
-  if (!announcement) return;
+  if (!announcement) return { attempted: 0, accepted: 0, failed: 0, expired: 0, unknown: 0, retryable: 0 };
 
   const payload = {
     title: announcement.title,
@@ -20,6 +20,7 @@ async function attemptAnnouncement({ supabase, id, send, batchSize, signal, site
     announcement: { id: announcement.id, eventId: announcement.event_id, eventDate: announcement.event_date },
   };
   const allowedCopy = canUseEnglishAnnouncementCopy(announcement.title) && canUseEnglishAnnouncementCopy(announcement.body);
+  const outcomes = { attempted: 0, accepted: 0, failed: 0, expired: 0, unknown: 0, retryable: 0 };
   let previous = null;
   let outcome = null;
   for (let index = 0; index <= batchSize; index++) {
@@ -28,29 +29,41 @@ async function attemptAnnouncement({ supabase, id, send, batchSize, signal, site
       p_continue: index < batchSize && !signal?.aborted,
     });
     if (advanceError) throw new Error("Could not advance announcement dispatch.");
-    if (!recipient) return;
-    outcome = allowedCopy ? await send(supabase, recipient, payload) : 'failed';
+    if (!recipient) return outcomes;
+    try {
+      outcome = allowedCopy ? await send(supabase, recipient, payload) : 'failed';
+    } catch {
+      outcome = 'unknown';
+    }
+    outcomes.attempted++;
+    if (Object.hasOwn(outcomes, outcome)) outcomes[outcome]++;
     previous = recipient.id;
   }
+  return outcomes;
 }
 
 export async function processPendingAdminNotifications({
   supabase, ready = initWebPush, send = sendClaimedPush, dispatch = dispatchWebPushNotification,
-  batchSize = 250, signal, rehearsalOutboxId, siteOrigin = "https://thetirumalaverse.in",
+  batchSize = 250, signal, rehearsalOutboxId = /** @type {string | undefined} */ (undefined), managedOnly = false, queueLimit = 10,
+  recipientBudget = managedOnly ? 32 : Number.POSITIVE_INFINITY, siteOrigin = "https://thetirumalaverse.in",
 }) {
   console.log(
     `\n[${new Date().toISOString()}] Checking pending custom admin notifications...`
   );
 
+  const managed = managedOnly || Boolean(rehearsalOutboxId);
+  const totals = { attempted: 0, accepted: 0, failed: 0, expired: 0, unknown: 0, retryable: 0 };
+  const result = (success, reason) => managed ? { success, ...totals, ...(reason ? { reason } : {}) } : success;
+  if (signal?.aborted) return result(false, 'deadline');
   try {
     const queue = supabase
       .from("admin_custom_notifications")
       .select("id, title, body, url, announcement_id")
       .or(`status.eq.pending,and(announcement_id.not.is.null,status.eq.dispatching,lease_until.lte.${new Date().toISOString()})`)
       .order("created_at", { ascending: true })
-      .limit(10);
-    if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId)
-      .not("snapshot_at", "is", null).not("announcement_id", "is", null);
+      .limit(queueLimit);
+    if (managed) queue.not("announcement_id", "is", null);
+    if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId).not("snapshot_at", "is", null);
     const { data: pendingNotifs, error: fetchErr } = await queue;
 
     if (fetchErr) {
@@ -58,17 +71,17 @@ export async function processPendingAdminNotifications({
         "[ADMIN PUSH ERROR] Failed to fetch pending notifications:",
         fetchErr.message || fetchErr
       );
-      return false;
+      return result(false, 'outbox_read');
     }
 
     if (!pendingNotifs || pendingNotifs.length === 0) {
       console.log("[ADMIN PUSH] No pending custom admin notifications found.");
-      return true;
+      return result(true);
     }
 
     if (!await ready()) {
       console.error("[ADMIN PUSH ERROR] Outbox remains queued until Web Push is configured.");
-      return false;
+      return result(false, 'transport_unavailable');
     }
 
     console.log(
@@ -76,13 +89,19 @@ export async function processPendingAdminNotifications({
     );
 
     let completed = true;
+    let remaining = recipientBudget;
     for (const notif of pendingNotifs) {
-      if (signal?.aborted) return false;
+      if (signal?.aborted) return result(false, 'deadline');
+      if (remaining <= 0) break;
       if (notif.announcement_id) {
         try {
-          await attemptAnnouncement({ supabase, id: notif.id, send, batchSize, signal, siteOrigin });
+          const limit = Math.min(batchSize, remaining);
+          const outcomes = await attemptAnnouncement({ supabase, id: notif.id, send, batchSize: limit, signal, siteOrigin });
+          remaining -= outcomes.attempted;
+          for (const key of Object.keys(totals)) totals[key] += outcomes[key];
         } catch {
           completed = false;
+          remaining -= Math.min(batchSize, remaining);
           console.error(`[ADMIN PUSH] Announcement ${notif.id} paused. Its lease allows safe recovery.`);
         }
         continue;
@@ -170,10 +189,10 @@ export async function processPendingAdminNotifications({
         }, Deactivated: ${result.deactivatedCount || 0}`
       );
     }
-    return completed;
+    return result(completed && !signal?.aborted, signal?.aborted ? 'deadline' : completed ? undefined : 'dispatch_error');
   } catch (err) {
     console.error("[ADMIN PUSH UNHANDLED ERROR]:", err.message || err);
-    return false;
+    return result(false, 'dispatch_error');
   }
 }
 

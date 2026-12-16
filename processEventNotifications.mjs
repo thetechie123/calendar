@@ -109,12 +109,15 @@ export async function processEventNotifications(overrideNowDate = null, options 
   const today = nowIST.dateStr;
   const events = [];
   // A scheduled scan includes the next day only for advance notices across midnight.
+  const eventBudget = options.eventBudget ?? 512;
   for (let offset = 0; ; offset += 250) {
+    if (options.signal?.aborted) return { success: false, reason: 'deadline' };
+    const pageSize = Math.min(250, eventBudget + 1 - offset);
     const query = client.from('events')
       .select('id,title,temple_id,start_date,end_date,start_time,end_time,timing_source,notification_eligible,is_cancelled')
       .eq('temple_id', TEMPLE).eq('notification_eligible', true)
       .or('and(start_date.lte.' + today + ',or(end_date.gte.' + today + ',start_date.eq.' + today + ')),start_date.eq.' + tomorrow)
-      .order('id').range(offset, offset + 249);
+      .order('id').range(offset, offset + pageSize - 1);
     if (options.eventPrefix) query.like('id', options.eventPrefix + '%');
     const { data, error } = await query;
     if (error) {
@@ -122,7 +125,8 @@ export async function processEventNotifications(overrideNowDate = null, options 
       return { success: false };
     }
     events.push(...data);
-    if (data.length < 250) break;
+    if (events.length > eventBudget) return { success: false, reason: 'event_scan_budget' };
+    if (data.length < pageSize) break;
   }
 
   const due = [];
@@ -143,18 +147,24 @@ export async function processEventNotifications(overrideNowDate = null, options 
   if (!await ready()) return { success: false, reason: 'vapid_unconfigured', ...totals };
 
   // Recipients with a recorded claim are skipped. Each tick advances by a bounded batch per due alert.
-  const limit = options.limit ?? 128;
+  const list = options.listRecipients ?? (params => client.rpc('list_srivari_push_recipients', params));
+  const claim = options.claim ?? (params => client.rpc('claim_srivari_push', params));
+  let remaining = options.recipientBudget ?? 128;
+  let deferredJobs = 0;
   for (const job of due) {
     if (options.signal?.aborted) break;
     if (clock() >= job.expiresAt) continue;
+    if (remaining <= 0) { deferredJobs++; continue; }
+    const limit = Math.min(options.limit ?? 128, remaining);
     const args = { p_type: job.notificationType, p_entity: job.entityId };
-    const { data: listed, error } = await client.rpc('list_srivari_push_recipients', { ...args, p_limit: limit });
+    const { data: listed, error } = await list({ ...args, p_limit: limit });
     if (error) { totals.errors++; continue; }
-    const recipients = options.subscriptionId ? listed.filter(sub => sub.id === options.subscriptionId) : listed;
+    const recipients = listed.slice(0, limit);
+    remaining -= recipients.length;
+    if (recipients.length === limit) deferredJobs++;
     for (let offset = 0; offset < recipients.length; offset += 8) {
       if (clock() >= job.expiresAt || options.signal?.aborted) break;
       const results = await Promise.allSettled(recipients.slice(offset, offset + 8).map(async sub => {
-        const claim = options.claim ?? (params => client.rpc('claim_srivari_push', params));
         const { data: claimed, error: claimError } = await claim({
           ...args, p_subscription: sub.id, p_event_id: job.eventId ?? null, p_start: job.expectedStart ?? null,
         });
@@ -170,12 +180,13 @@ export async function processEventNotifications(overrideNowDate = null, options 
       }
     }
   }
-  return { success: totals.errors === 0, ...totals };
+  return { success: totals.errors === 0 && !options.signal?.aborted, ...totals, deferredJobs,
+    ...(options.signal?.aborted ? { reason: 'deadline' } : {}) };
 }
 
 if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const run = process.argv.includes('--test')
-    ? import('./tests/release12Timing.test.mjs')
+    ? import(new URL('./tests/release12Timing.test.mjs', import.meta.url).href)
     : processEventNotifications().then(result => {
       if (!result.success) process.exitCode = 1;
       console.info('Srivari dispatch:', JSON.stringify(result));
