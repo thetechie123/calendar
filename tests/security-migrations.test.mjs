@@ -648,9 +648,12 @@ try {
   await assert.rejects(gate(), { code: '42501' });
   await db.exec("RESET ROLE; UPDATE public.admin_custom_notifications SET status='completed' WHERE announcement_id IS NULL");
   await db.query(
-    'INSERT INTO push_security.notification_dispatcher_control(project_origin,activation_digest,enabled) VALUES ($1,sha256(convert_to($2,\'UTF8\')),true)',
+    'INSERT INTO push_security.notification_dispatcher_control(project_origin,activation_digest) VALUES ($1,sha256(convert_to($2,\'UTF8\')))',
     [host, activationToken],
   );
+  await become('service_role', null, 'aal1');
+  assert.equal(await gate(), 'inactive', 'the inserted control defaults to disabled');
+  await db.exec('RESET ROLE; UPDATE push_security.notification_dispatcher_control SET enabled=true');
   await become('service_role', null, 'aal1');
   assert.equal(await gate('https://wrong-project.supabase.co'), 'inactive');
   assert.equal(await gate(host, 'f'.repeat(64)), 'inactive');
@@ -681,30 +684,40 @@ try {
     UPDATE push_security.notification_dispatcher_control SET enabled=false;
     GRANT USAGE ON SCHEMA net TO PUBLIC;
     GRANT USAGE ON SCHEMA vault TO service_role;
-    GRANT SELECT (headers) ON net.http_request_queue TO authenticated;
+    GRANT SELECT (headers) ON net.http_request_queue TO anon, authenticated, service_role;
+    GRANT SELECT ON vault.decrypted_secrets TO service_role;
+    CREATE ROLE authenticator LOGIN;
+    ALTER ROLE authenticator SET pgrst.db_schemas TO 'public, graphql_public, net';
   `);
-  await assert.rejects(apply(staging, 'notification_dispatcher_cron.sql'), /Restrict access to the cron credential/);
-  await db.exec('ROLLBACK');
-  await apply(staging, 'notification_scheduler_permissions.sql');
-  assert.equal(await scalar("SELECT has_schema_privilege('anon','net','USAGE')"), false);
-  assert.equal(await scalar("SELECT has_any_column_privilege('authenticated','net.http_request_queue','SELECT')"), false);
-  assert.equal(await scalar("SELECT has_schema_privilege('service_role','vault','USAGE')"), false);
-  assert.equal(await scalar("SELECT has_function_privilege('authenticated','cron.schedule(text,text,text)','EXECUTE')"), false);
+  await assert.rejects(apply(staging, 'notification_dispatcher_cron.sql'), /Keep scheduler schemas out of the Data API/);
+  await db.exec("ROLLBACK; ALTER ROLE authenticator SET pgrst.db_schemas TO 'public, graphql_public'; ALTER ROLE anon LOGIN");
+  await assert.rejects(apply(staging, 'notification_dispatcher_cron.sql'), /Application roles must be NOLOGIN/);
+  await db.exec('ROLLBACK; ALTER ROLE anon NOLOGIN');
   await apply(staging, 'notification_dispatcher_cron.sql');
+  assert.equal(await scalar("SELECT has_schema_privilege('anon','net','USAGE')"), true);
+  assert.equal(await scalar("SELECT has_column_privilege('authenticated','net.http_request_queue','headers','SELECT')"), true);
+  assert.equal(await scalar("SELECT has_table_privilege('service_role','vault.decrypted_secrets','SELECT')"), true);
   assert.deepEqual((await db.query('SELECT schedule, command, active FROM cron.job')).rows, [
     { schedule: '* * * * *', command: 'SELECT push_security.enqueue_notification_dispatcher()', active: false },
   ]);
   assert.equal(await scalar('SELECT push_security.enqueue_notification_dispatcher()'), null);
   assert.equal(await scalar('SELECT count(*)::int FROM net.http_request_queue'), 0);
-  assert.equal(await scalar("SELECT has_function_privilege('service_role','push_security.enqueue_notification_dispatcher()','EXECUTE')"), false);
-  await db.exec('UPDATE push_security.notification_dispatcher_control SET enabled=true');
+  for (const role of ['anon','authenticated','service_role']) {
+    await db.exec('RESET ROLE');
+    assert.equal(await scalar(`SELECT has_function_privilege('${role}','push_security.enqueue_notification_dispatcher()','EXECUTE')`), false);
+    await become(role, null, 'aal1');
+    await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), { code: '42501' });
+  }
+  await db.exec('RESET ROLE; UPDATE push_security.notification_dispatcher_control SET enabled=true');
   await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /credential is unavailable/);
   const cronToken = 'c'.repeat(64);
   await db.query("INSERT INTO vault.decrypted_secrets VALUES ('tirumala_notification_cron_secret',$1)", [cronToken]);
   await db.query('SELECT push_security.enqueue_notification_dispatcher()');
   const [notice] = (await db.query('SELECT url,headers,body,timeout_ms FROM net.http_request_queue')).rows;
   assert.equal(notice.url, host + '/functions/v1/notification-dispatcher');
-  assert.equal(notice.headers['x-notification-cron-secret'], undefined);
+  assert.deepEqual(Object.keys(notice.headers).sort(), [
+    'Content-Type', 'x-notification-cron-signature', 'x-notification-scheduled-at',
+  ]);
   const signedAt = notice.headers['x-notification-scheduled-at'];
   assert.match(signedAt, /T\d{2}:\d{2}:00\.000Z$/);
   const expectedSignature = createHmac('sha256',cronToken)
@@ -712,10 +725,11 @@ try {
   assert.equal(notice.headers['x-notification-cron-signature'], expectedSignature);
   assert.deepEqual(notice.body, {});
   assert.equal(notice.timeout_ms, 55_000);
-  await db.exec('GRANT SELECT ON vault.decrypted_secrets TO service_role');
-  await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /Restrict access to the cron credential/);
+  await db.exec(`ALTER ROLE authenticator SET pgrst.db_extra_search_path TO 'public, extensions, vault'`);
+  await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /Keep scheduler schemas out of the Data API/);
   assert.equal(await scalar('SELECT count(*)::int FROM net.http_request_queue'), 1);
-  console.log('PASS disabled cron installation, credential access guard, and scoped minute request');
+  await db.exec('ALTER ROLE authenticator RESET pgrst.db_extra_search_path');
+  console.log('PASS disabled cron, managed grants, schema isolation, and scoped HMAC request');
   await apply(staging, 'notification_queue_health.sql');
   await db.query(`UPDATE push_security.event_reminders SET next_attempt_at=now()-interval '1 second',
     remind_at=now()-interval '1 minute',starts_at=now()+interval '16 minutes',status='pending' WHERE id=$1`,[revised.id]);

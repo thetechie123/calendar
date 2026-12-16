@@ -10,15 +10,23 @@ DECLARE
   scheduled_at text := to_char(date_trunc('minute', clock_timestamp(), 'UTC') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   destination_path constant text := '/functions/v1/notification-dispatcher';
 BEGIN
+  -- The application roles can inherit managed pg_net grants. They must not be direct login roles.
   IF EXISTS (
-    SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r(role_name)
-    WHERE has_any_column_privilege(r.role_name, 'net.http_request_queue', 'SELECT')
-       OR has_any_column_privilege(r.role_name, 'vault.decrypted_secrets', 'SELECT')
-       OR has_schema_privilege(r.role_name, 'net', 'USAGE')
-       OR has_schema_privilege(r.role_name, 'vault', 'USAGE')
-       OR has_schema_privilege(r.role_name, 'cron', 'USAGE')
+    SELECT 1 FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') AND rolcanlogin
   ) THEN
-    RAISE EXCEPTION 'Restrict access to the cron credential before enabling notification cron';
+    RAISE EXCEPTION 'Application roles must be NOLOGIN before enabling notification cron';
+  END IF;
+  -- Hosted settings may live outside the catalog. Verify the actual Data API settings before rollout.
+  IF EXISTS (
+    SELECT 1 FROM pg_db_role_setting s
+    CROSS JOIN LATERAL unnest(s.setconfig) AS config(setting)
+    CROSS JOIN LATERAL string_to_table(split_part(config.setting, '=', 2), ',') AS configured(schema_name)
+    WHERE (s.setrole = 0 OR s.setrole = (SELECT oid FROM pg_roles WHERE rolname = 'authenticator'))
+      AND (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()))
+      AND split_part(config.setting, '=', 1) IN ('pgrst.db_schemas', 'pgrst.db_extra_search_path')
+      AND btrim(configured.schema_name, E' \t\r\n"') IN ('net', 'vault', 'cron', 'push_security')
+  ) THEN
+    RAISE EXCEPTION 'Keep scheduler schemas out of the Data API before enabling notification cron';
   END IF;
   SELECT project_origin INTO origin FROM push_security.notification_dispatcher_control WHERE enabled;
   IF origin IS NULL THEN RETURN NULL; END IF;
@@ -59,7 +67,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM cron.job WHERE jobname = 'tirumala-notification-dispatcher') THEN
     RAISE EXCEPTION 'A notification cron job with that name already exists';
   END IF;
-  -- Check credential ACLs with the same code the cron worker will use. The disabled row prevents an HTTP call.
+  -- Check the scheduler boundaries with the same code the cron worker will use. The disabled row prevents an HTTP call.
   PERFORM push_security.enqueue_notification_dispatcher();
   job_id := cron.schedule('tirumala-notification-dispatcher', '* * * * *',
     'SELECT push_security.enqueue_notification_dispatcher()');

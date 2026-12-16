@@ -32,7 +32,7 @@ function environment(overrides: Record<string,string> = {}) {
 Deno.test('cron auth rejects invalid, stale and future requests before I/O', async () => {
   const unavailable: typeof fetch = async () => assert.fail('unauthorized I/O');
   const handler = productionHandler(environment(), { now: () => instant, databaseFetch: unavailable, providerFetch: unavailable });
-  assert.equal((await handler(request('a'.repeat(63)))).status, 401);
+  assert.equal((await handler(request('f'.repeat(64)))).status, 401);
   assert.equal((await handler(request(secret, instant-180_000))).status, 409);
   assert.equal((await handler(request(secret, instant+60_000))).status, 409);
   assert.equal((await handler(request(secret, instant, 'POST', new Date(instant - 60_000).toISOString()))).status, 401);
@@ -41,6 +41,25 @@ Deno.test('cron auth rejects invalid, stale and future requests before I/O', asy
   assert.equal((await handler(new Request('https://example.invalid', { method: 'POST', headers: {
     'x-notification-cron-secret': secret,
   }}))).status, 401);
+});
+
+Deno.test('missing, malformed and repeated cron headers fail before database or provider I/O', async () => {
+  const noFetch: typeof fetch = async () => assert.fail('unauthorized I/O');
+  const handler = productionHandler(environment(), { now: () => instant, databaseFetch: noFetch, providerFetch: noFetch });
+  const signature = 'x-notification-cron-signature';
+  const timestamp = 'x-notification-scheduled-at';
+  for (const [header, value] of [
+    [signature, null], [signature, '0'.repeat(63)], [signature, 'g'.repeat(64)],
+    [signature, sign(secret, new Date(instant).toISOString()) + ', ' + '0'.repeat(64)],
+    [timestamp, null], [timestamp, '2027-02-30T10:00:00.000Z'],
+    [timestamp, '2027-01-01T10:00:01.000Z'], [timestamp, '2027-01-01T10:00:00Z'],
+    [timestamp, '2027-01-01T10:00:00.000Z, 2027-01-01T10:01:00.000Z'],
+  ] as const) {
+    const incoming = request();
+    if (value === null) incoming.headers.delete(header);
+    else incoming.headers.set(header, value);
+    assert.equal((await handler(incoming)).status, 401, header);
+  }
 });
 
 Deno.test('wrong environment, project mismatch, disabled database or reused secret blocks dispatch', async () => {
@@ -68,7 +87,7 @@ Deno.test('wrong environment, project mismatch, disabled database or reused secr
       assert.equal(headers.get('content-profile'), 'public');
       assert.deepEqual(JSON.parse(String(init?.body)), { p_origin: origin, p_token: activation, p_tick: new Date(instant).toISOString() });
       checks++;
-      return Response.json(false);
+      return Response.json('inactive');
     },
   });
   assert.equal((await handler(request())).status, 503);
@@ -169,6 +188,9 @@ Deno.test('parallel authorized copies of a minute can process only one set of qu
   assert.ok(responses.every(response => response.status === 200));
   const outcomes = await Promise.all(responses.map(response => response.json()));
   assert.equal(outcomes.filter(result => result.outcome === 'duplicate_tick').length, 1);
+  const replay = await handler(request());
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { outcome: 'duplicate_tick' });
   assert.deepEqual(actions.sort(), ['admin_custom_notifications', 'claim_due_event_reminders', 'events']);
 });
 
