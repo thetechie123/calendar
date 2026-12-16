@@ -679,10 +679,17 @@ try {
     CREATE FUNCTION net.http_post(url text, headers jsonb, body jsonb, timeout_milliseconds integer) RETURNS bigint
       LANGUAGE sql AS $$ INSERT INTO net.http_request_queue(url,headers,body,timeout_ms) VALUES ($1,$2,$3,$4) RETURNING id $$;
     UPDATE push_security.notification_dispatcher_control SET enabled=false;
+    GRANT USAGE ON SCHEMA net TO PUBLIC;
+    GRANT USAGE ON SCHEMA vault TO service_role;
     GRANT SELECT (headers) ON net.http_request_queue TO authenticated;
   `);
   await assert.rejects(apply(staging, 'notification_dispatcher_cron.sql'), /Restrict access to the cron credential/);
-  await db.exec('ROLLBACK; REVOKE SELECT (headers) ON net.http_request_queue FROM authenticated');
+  await db.exec('ROLLBACK');
+  await apply(staging, 'notification_scheduler_permissions.sql');
+  assert.equal(await scalar("SELECT has_schema_privilege('anon','net','USAGE')"), false);
+  assert.equal(await scalar("SELECT has_any_column_privilege('authenticated','net.http_request_queue','SELECT')"), false);
+  assert.equal(await scalar("SELECT has_schema_privilege('service_role','vault','USAGE')"), false);
+  assert.equal(await scalar("SELECT has_function_privilege('authenticated','cron.schedule(text,text,text)','EXECUTE')"), false);
   await apply(staging, 'notification_dispatcher_cron.sql');
   assert.deepEqual((await db.query('SELECT schedule, command, active FROM cron.job')).rows, [
     { schedule: '* * * * *', command: 'SELECT push_security.enqueue_notification_dispatcher()', active: false },
@@ -709,6 +716,22 @@ try {
   await assert.rejects(db.query('SELECT push_security.enqueue_notification_dispatcher()'), /Restrict access to the cron credential/);
   assert.equal(await scalar('SELECT count(*)::int FROM net.http_request_queue'), 1);
   console.log('PASS disabled cron installation, credential access guard, and scoped minute request');
+  await apply(staging, 'notification_queue_health.sql');
+  await db.query(`UPDATE push_security.event_reminders SET next_attempt_at=now()-interval '1 second',
+    remind_at=now()-interval '1 minute',starts_at=now()+interval '16 minutes',status='pending' WHERE id=$1`,[revised.id]);
+  for (const role of ['anon','authenticated']) {
+    await become(role,null,'aal1');
+    await assert.rejects(db.query('SELECT public.notification_queue_health()'), {code:'42501'});
+  }
+  await become('service_role',null,'aal1');
+  const health=await scalar('SELECT public.notification_queue_health()');
+  assert.ok(health.activeSubscribers>0);
+  assert.equal(health.personal.due,1);
+  assert.equal(health.personal.cutoffWarning,true);
+  assert.equal(health.personal.legacyHeld,1);
+  assert.equal(health.srivari.fullAudienceTicks,1);
+  assert.ok(health.administrator.pendingJobs>=0 && health.administrator.estimatedTicks>=0);
+  await db.exec('RESET ROLE');
   console.log('PASS revised reminders preserve legacy schedules and enforce canonical timing, cutoff, retargeting and cancellation');
 } finally {
   await db.close();

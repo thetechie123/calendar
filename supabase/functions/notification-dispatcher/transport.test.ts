@@ -5,6 +5,18 @@ import ece from 'npm:http_ece@1.2.0';
 import webPush from 'web-push';
 import { createEdgeTransport } from './transport.ts';
 
+Deno.test('initializes the Node Buffer global when the bundled Edge runtime omits it', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'Buffer');
+  try {
+    Object.defineProperty(globalThis, 'Buffer', { value: undefined, configurable: true, writable: true });
+    createEdgeTransport({ ...webPush.generateVAPIDKeys(), subject: 'mailto:fixture@example.org' });
+    assert.equal(globalThis.Buffer, Buffer);
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'Buffer', original);
+    else Reflect.deleteProperty(globalThis, 'Buffer');
+  }
+});
+
 Deno.test('Edge request encrypts and signs Web Push with no provider connection', async () => {
   const client = createECDH('prime256v1');
   client.generateKeys();

@@ -180,7 +180,11 @@ export async function processEventNotifications(overrideNowDate = null, options 
       }
     }
   }
+  const earliestCutoffSeconds = Math.max(0, Math.floor((Math.min(...due.map(job => job.expiresAt)) - clock()) / 1000));
+  const cutoffWarning = earliestCutoffSeconds <= 120
+    && (deferredJobs > 0 || totals.errors > 0 || Boolean(options.signal?.aborted));
   return { success: totals.errors === 0 && !options.signal?.aborted, ...totals, deferredJobs,
+    earliestCutoffSeconds, cutoffWarning,
     ...(options.signal?.aborted ? { reason: 'deadline' } : {}) };
 }
 

@@ -14,6 +14,9 @@ BEGIN
     SELECT 1 FROM unnest(ARRAY['anon', 'authenticated', 'service_role']) AS r(role_name)
     WHERE has_any_column_privilege(r.role_name, 'net.http_request_queue', 'SELECT')
        OR has_any_column_privilege(r.role_name, 'vault.decrypted_secrets', 'SELECT')
+       OR has_schema_privilege(r.role_name, 'net', 'USAGE')
+       OR has_schema_privilege(r.role_name, 'vault', 'USAGE')
+       OR has_schema_privilege(r.role_name, 'cron', 'USAGE')
   ) THEN
     RAISE EXCEPTION 'Restrict access to the cron credential before enabling notification cron';
   END IF;
