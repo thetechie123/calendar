@@ -9,6 +9,7 @@ import { runNotificationLanes } from './lanes.mjs';
 
 type Env = (name: string) => string | undefined;
 type Subscriber = { id: string; endpoint: string; p256dh: string; auth: string; failure_count?: number };
+const ADMISSION_BUDGET_MS = 29_000;
 
 function productionDatabaseKey(env: Env) {
   const namedKeys = env('SUPABASE_SECRET_KEYS');
@@ -59,7 +60,7 @@ export function productionHandler(env: Env, options: {
     }
 
     // Leave time for one in-flight claim, provider request, metadata update and acknowledgement.
-    const signal = AbortSignal.timeout(29_000);
+    const signal = AbortSignal.timeout(ADMISSION_BUDGET_MS);
     const { client, count } = createNotificationDatabase(origin, key, 'public', options.databaseFetch);
     const { data, error } = await client.rpc('authorize_notification_dispatcher', {
       p_origin: origin, p_token: activation, p_tick: auth.timestamp,
@@ -79,10 +80,18 @@ export function productionHandler(env: Env, options: {
       srivari: () => processEventNotifications(null, {
         client, siteOrigin: site, ready, send, signal, limit: 32, recipientBudget: 64, eventBudget: 512,
       }),
-      administrator: () => processPendingAdminNotifications({
-        supabase: client, siteOrigin: site, ready, send, signal, batchSize: 16,
-        queueLimit: 4, recipientBudget: 32, managedOnly: true,
-      }),
+      administrator: () => {
+        // Use the scheduled minute to leave finalization time before the next priority tick.
+        const remainingMs = auth.tick! + ADMISSION_BUDGET_MS - now();
+        if (signal.aborted || remainingMs <= 0) {
+          return { deferred: true, reason: 'administrator_window_closed' };
+        }
+        const administratorSignal = AbortSignal.any([signal, AbortSignal.timeout(remainingMs)]);
+        return processPendingAdminNotifications({
+          supabase: client, siteOrigin: site, ready, send, signal: administratorSignal, batchSize: 16,
+          queueLimit: 4, recipientBudget: 32, managedOnly: true,
+        });
+      },
     });
     const report = {
       ...summary, event: 'notification_dispatcher_tick',

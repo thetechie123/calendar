@@ -171,3 +171,106 @@ Deno.test('parallel authorized copies of a minute can process only one set of qu
   assert.equal(outcomes.filter(result => result.outcome === 'duplicate_tick').length, 1);
   assert.deepEqual(actions.sort(), ['admin_custom_notifications', 'claim_due_event_reminders', 'events']);
 });
+
+Deno.test('administrator backlog starts after personal acknowledgement and Srivari processing', async () => {
+  const subscriber = {
+    id: 'fixture-subscriber', endpoint: 'https://fcm.googleapis.com/fcm/send/priority-fixture',
+    p256dh: webPush.generateVAPIDKeys().publicKey, auth: 'AAAAAAAAAAAAAAAAAAAAAA',
+  };
+  const personalSending = Promise.withResolvers<void>();
+  const releasePersonal = Promise.withResolvers<void>();
+  const personalAcknowledged = Promise.withResolvers<void>();
+  const srivariReading = Promise.withResolvers<void>();
+  const releaseSrivari = Promise.withResolvers<void>();
+  const administratorSending = Promise.withResolvers<void>();
+  const releaseAdministrator = Promise.withResolvers<void>();
+  let administratorReads = 0;
+  let administratorBegins = 0;
+  const handler = productionHandler(environment(), {
+    now: () => instant,
+    providerFetch: async () => {
+      if (administratorBegins === 0) {
+        personalSending.resolve();
+        await releasePersonal.promise;
+        return new Response(null, { status: 201 });
+      }
+      administratorSending.resolve();
+      await releaseAdministrator.promise;
+      return new Response(null, { status: 429 });
+    },
+    databaseFetch: async (input, init) => {
+      const name = new URL(String(input)).pathname.split('/').at(-1);
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : {};
+      switch (name) {
+        case 'authorize_notification_dispatcher': return Response.json('claimed');
+        case 'claim_due_event_reminders': return Response.json([{ id: 'reminder', token: 'synthetic-token' }]);
+        case 'begin_event_reminder_send': return Response.json({
+          id: 'reminder', eventId: 'event', eventDate: '2027-01-01', title: 'Seva',
+          expiresAt: new Date(Date.now() + 60_000).toISOString(), subscription: subscriber,
+        });
+        case 'push_subscriptions': return new Response(null, { status: 204 });
+        case 'finish_event_reminder_send':
+          assert.equal(body.p_outcome, 'accepted');
+          personalAcknowledged.resolve();
+          return Response.json(true);
+        case 'events':
+          srivariReading.resolve();
+          await releaseSrivari.promise;
+          return Response.json([]);
+        case 'admin_custom_notifications':
+          administratorReads++;
+          return Response.json([{ id: 'outbox', announcement_id: 'announcement' }]);
+        case 'begin_announcement_dispatch':
+          administratorBegins++;
+          return Response.json({ id: 'announcement', title: 'Pilgrim notice', body: 'The desk opens at noon.' });
+        case 'advance_announcement_dispatch':
+          return Response.json(body.p_subscription_id ? null : subscriber);
+        default: assert.fail('unexpected request ' + name);
+      }
+    },
+  });
+
+  const invocation = handler(request());
+  try {
+    await Promise.race([
+      Promise.all([personalSending.promise, srivariReading.promise]),
+      administratorSending.promise.then(() => assert.fail('administrator started before personal acknowledgement')),
+    ]);
+    assert.equal(administratorReads, 0);
+    releasePersonal.resolve();
+    await personalAcknowledged.promise;
+    assert.equal(administratorReads, 0, 'Srivari still owns the priority window');
+    releaseSrivari.resolve();
+    await administratorSending.promise;
+    assert.equal(administratorReads, 1);
+    releaseAdministrator.resolve();
+    const response = await invocation;
+    assert.equal(response.status, 200);
+    const report = await response.json();
+    assert.equal(report.lanes.personal.result.outcomes.accepted, 1);
+    assert.equal(report.lanes.administrator.result.retryable, 1);
+  } finally {
+    releasePersonal.resolve();
+    releaseSrivari.resolve();
+    releaseAdministrator.resolve();
+    await invocation;
+  }
+});
+
+Deno.test('late authenticated tick leaves the administrator window closed and runs both time-sensitive lanes', async () => {
+  const actions: string[] = [];
+  const handler = productionHandler(environment(), {
+    now: () => instant + 30_000,
+    databaseFetch: async (input) => {
+      const name = new URL(String(input)).pathname.split('/').at(-1)!;
+      if (name === 'authorize_notification_dispatcher') return Response.json('claimed');
+      actions.push(name);
+      return Response.json([]);
+    },
+    providerFetch: async () => assert.fail('no recipients were claimed'),
+  });
+  const response = await handler(request());
+  assert.equal(response.status, 200);
+  assert.deepEqual(actions.sort(), ['claim_due_event_reminders', 'events']);
+  assert.equal((await response.json()).lanes.administrator.result.deferred, true);
+});

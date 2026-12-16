@@ -1,6 +1,6 @@
-export async function runNotificationLanes(lanes) {
+export async function runNotificationLanes({ administrator, ...priorityLanes }) {
   const started = Date.now();
-  const results = await Promise.all(Object.entries(lanes).map(async ([name, run]) => {
+  async function runLane(name, run) {
     const start = Date.now();
     try {
       const result = await run();
@@ -9,7 +9,9 @@ export async function runNotificationLanes(lanes) {
     } catch {
       return [name, { ok: false, elapsedMs: Date.now() - start, reason: 'lane_exception' }];
     }
-  }));
+  }
+  const results = await Promise.all(Object.entries(priorityLanes).map(([name, run]) => runLane(name, run)));
+  if (administrator) results.push(await runLane('administrator', administrator));
   return {
     ok: results.every(([, lane]) => lane.ok),
     elapsedMs: Date.now() - started,
