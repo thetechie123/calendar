@@ -44,7 +44,7 @@ async function attemptAnnouncement({ supabase, id, send, batchSize, signal, site
 
 export async function processPendingAdminNotifications({
   supabase, ready = initWebPush, send = sendClaimedPush, dispatch = dispatchWebPushNotification,
-  batchSize = 250, signal, rehearsalOutboxId = /** @type {string | undefined} */ (undefined), managedOnly = false, queueLimit = 10,
+  batchSize = 250, signal, rehearsalOutboxId = /** @type {string | undefined} */ (undefined), managedOnly = false, legacyOnly = false, queueLimit = 10,
   recipientBudget = managedOnly ? 32 : Number.POSITIVE_INFINITY, siteOrigin = "https://thetirumalaverse.in",
 }) {
   console.log(
@@ -63,6 +63,7 @@ export async function processPendingAdminNotifications({
       .order("created_at", { ascending: true })
       .limit(queueLimit);
     if (managed) queue.not("announcement_id", "is", null);
+    else if (legacyOnly) queue.is("announcement_id", null);
     if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId).not("snapshot_at", "is", null);
     const { data: pendingNotifs, error: fetchErr } = await queue;
 
@@ -71,7 +72,9 @@ export async function processPendingAdminNotifications({
       return result(false, 'outbox_read');
     }
 
-    if (!pendingNotifs || pendingNotifs.length === 0) {
+    let jobs = pendingNotifs ?? [];
+    if (managed || legacyOnly) jobs = jobs.filter(job => Boolean(job.announcement_id) === managed);
+    if (jobs.length === 0) {
       console.log("[ADMIN PUSH] No pending custom admin notifications found.");
       return result(true);
     }
@@ -82,12 +85,12 @@ export async function processPendingAdminNotifications({
     }
 
     console.log(
-      `[ADMIN PUSH] Found ${pendingNotifs.length} pending custom notification(s). Processing...`
+      `[ADMIN PUSH] Found ${jobs.length} pending custom notification(s). Processing...`
     );
 
     let completed = true;
     let remaining = recipientBudget;
-    for (const notif of pendingNotifs) {
+    for (const notif of jobs) {
       if (signal?.aborted) return result(false, 'deadline');
       if (remaining <= 0) break;
       if (notif.announcement_id) {
@@ -200,7 +203,8 @@ if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(pro
     console.error('Missing server configuration for administrator dispatch.');
     process.exitCode = 1;
   } else {
-    processPendingAdminNotifications({ supabase: createClient(url, key) })
+    // GitHub Actions keeps serving the legacy outbox until its approved handoff.
+    processPendingAdminNotifications({ supabase: createClient(url, key), legacyOnly: true })
       .then(success => { if (!success) process.exitCode = 1; })
       .catch(() => {
         console.error('Administrator outbox processor execution failed.');

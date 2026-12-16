@@ -332,6 +332,12 @@ try {
   await assert.rejects(db.query(publish), {code:"42501"});
   console.log("PASS published-only visibility, isolated outbox, verified administrator grants, and English review");
 
+  const legacyInsert = "INSERT INTO public.admin_custom_notifications(title,body,url,status) VALUES ('Legacy cutover fixture','Existing notice','https://example.invalid/','pending') RETURNING *";
+  await become("authenticated", admin, "aal2");
+  const legacyJob = (await db.query(legacyInsert)).rows[0];
+  assert.equal(legacyJob.status, "pending");
+  assert.equal((await db.query("SELECT * FROM public.admin_custom_notifications WHERE id=$1", [legacyJob.id])).rows.length, 1);
+
   await db.exec("RESET ROLE");
   await apply(staging, "notification_announcement_dispatch.sql");
   assert.equal(await value(`SELECT to_regprocedure('${signature}')`), null);
@@ -362,7 +368,10 @@ try {
     await assert.rejects(retryAnnouncement(draftId, 0), {code:"42501"});
   }
   await become("authenticated", admin, "aal2");
-  await assert.rejects(db.query("INSERT INTO public.admin_custom_notifications(title,body) VALUES ('bad','bad')"), {code:"42501"});
+  await assert.rejects(db.query(legacyInsert), {code:"42501"});
+  await assert.rejects(db.query("SELECT * FROM public.admin_custom_notifications WHERE id=$1", [legacyJob.id]), {code:"42501"});
+  assert.deepEqual((await db.query("SELECT id,title,status,success_count FROM public.admin_custom_notifications WHERE announcement_id IS NULL AND id=$1", [legacyJob.id])).rows,
+    [{ id: legacyJob.id, title: legacyJob.title, status: legacyJob.status, success_count: legacyJob.success_count }]);
   await assert.rejects(db.query("SELECT lease_token FROM public.admin_custom_notifications"), {code:"42501"});
   await assert.rejects(begin(draftId, lease), {code:"42501"});
   await assert.rejects(advance(draftId, lease), {code:"42501"});
@@ -397,6 +406,9 @@ try {
   await assert.rejects(db.query("SELECT revision FROM public.public_notifications"), {code:"42501"});
   await assert.rejects(db.query("SELECT announcement_id FROM public.admin_custom_notifications"), {code:"42501"});
   await become("service_role", null, "aal1");
+  assert.equal(await begin(legacyJob.id, lease), null);
+  assert.equal(await value(`SELECT public.claim_admin_notification('${legacyJob.id}')`), true);
+  assert.equal(await value(`SELECT public.claim_admin_notification('${legacyJob.id}')`), false);
   assert.equal(await value(`SELECT public.claim_admin_notification('${jobId}')`), false);
   assert.equal((await begin(jobId, lease)).id, draftId);
   assert.equal(await begin(jobId, recovery), null);
@@ -424,7 +436,7 @@ try {
     push_status: "failed", recipient_count: 3, success_count: 2, retryable_count: 0, unknown_count: 1,
   }]);
   assert.equal(await retryAnnouncement(draftId, 1), false);
-  console.log("PASS announcement atomic publication, authorization, deduplicated retry, recipient snapshot, and crash recovery");
+  console.log("PASS admin migration freeze, MFA and RLS, mutually exclusive claims, publication deduplication, and recovery");
 
   // The earlier permission fixture used integer IDs. Use the application event shape from cloudSync here.
   await db.exec(`RESET ROLE;

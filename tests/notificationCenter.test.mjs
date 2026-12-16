@@ -178,7 +178,7 @@ test('automatic worker payload uses the English source title regardless of the T
   assert.equal(untimed.body, 'Calendar event');
 });
 
-test('admin worker rejects unsupported copy before looking up recipients and preserves compliant dispatch', async () => {
+test('legacy admin CLI skips managed jobs and checks copy before looking up recipients', async () => {
   const fixture = `
     import assert from 'node:assert/strict';
     import { createECDH } from 'node:crypto';
@@ -196,7 +196,9 @@ test('admin worker rejects unsupported copy before looking up recipients and pre
       const payload = init.body ? JSON.parse(init.body) : null;
       let result;
       if (url.pathname === '/rest/v1/admin_custom_notifications' && init.method === 'GET') {
+        assert.equal(url.searchParams.get('announcement_id'), 'is.null');
         result = [
+          { id: 'managed', announcement_id: 'managed-announcement' },
           { id: 'ineligible', title: 'Mixed గరుడ సేవ', body: 'Announcement' },
           { id: 'eligible', title: 'Pilgrim assistance', body: 'Visit the information desk.' },
         ];
@@ -228,11 +230,12 @@ test('admin worker rejects unsupported copy before looking up recipients and pre
   await promisify(execFile)(process.execPath, args, { timeout: 10_000 });
 });
 
-test('announcement worker sends through the push service and reports refusal and uncertain outcomes separately', async () => {
+test('managed worker skips legacy jobs and reports refusal and uncertain outcomes separately', async () => {
   const fixture = `
     import assert from 'node:assert/strict';
     import { createECDH } from 'node:crypto';
     import { createRequire } from 'node:module';
+    import { pathToFileURL } from 'node:url';
     const keys = createECDH('prime256v1');
     keys.setPrivateKey(Buffer.alloc(32, 1));
     process.env.VAPID_PRIVATE_KEY = keys.getPrivateKey().toString('base64url');
@@ -260,7 +263,10 @@ test('announcement worker sends through the push service and reports refusal and
       const url = new URL(input);
       assert.equal(url.origin, 'https://outbox-fixture.invalid');
       const payload = init.body ? JSON.parse(init.body) : null;
-      if (url.pathname.endsWith('/admin_custom_notifications')) return Response.json([{ id: 'job', announcement_id: announcementId }]);
+      if (url.pathname.endsWith('/admin_custom_notifications')) {
+        assert.equal(url.searchParams.get('announcement_id'), 'not.is.null');
+        return Response.json([{ id: 'legacy', announcement_id: null }, { id: 'job', announcement_id: announcementId }]);
+      }
       if (url.pathname.endsWith('/begin_announcement_dispatch')) {
         lease = payload.p_token;
         return Response.json({ id: announcementId, title: 'Tirumala update', body: 'Visit the information desk.' });
@@ -273,14 +279,16 @@ test('announcement worker sends through the push service and reports refusal and
       if (url.pathname.endsWith('/push_subscriptions') && init.method === 'PATCH') return new Response(null, { status: 204 });
       assert.fail('Unexpected request: ' + url.pathname);
     };
-    process.on('exit', () => {
-      assert.deepEqual(sends, ['accepted', 'limited', 'lost']);
-      assert.deepEqual(outcomes, [['accepted', 'accepted'], ['limited', 'retryable'], ['lost', 'unknown']]);
-    });
+    const { createClient } = createRequire(process.cwd() + '/package.json')('@supabase/supabase-js');
+    const { processPendingAdminNotifications } = await import(pathToFileURL(process.cwd() + '/processAdminNotifications.mjs').href);
+    const supabase = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal((await processPendingAdminNotifications({ supabase, managedOnly: true })).success, true);
+    assert.deepEqual(sends, ['accepted', 'limited', 'lost']);
+    assert.deepEqual(outcomes, [['accepted', 'accepted'], ['limited', 'retryable'], ['lost', 'unknown']]);
   `;
   await promisify(execFile)(process.execPath, [
     '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
-    fileURLToPath(new URL('../processAdminNotifications.mjs', import.meta.url)),
+    '--eval', '',
   ], { timeout: 10_000 });
 });
 
