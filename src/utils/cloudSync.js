@@ -140,18 +140,12 @@ if (
       targetUrl = `${targetUrl}/events`;
     }
 
-    if (config.apiKey && !targetUrl.includes('apikey=')) {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      targetUrl = `${targetUrl}${sep}apikey=${encodeURIComponent(config.apiKey.trim())}`;
-    }
-
     const response = await fetch(targetUrl, {
       method: 'GET',
       signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10000) : undefined,
       headers: {
         'Content-Type': 'application/json',
         'apikey': config.apiKey || '',
-        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : '',
         ...(config.schema !== 'public' && { 'Accept-Profile': config.schema })
       }
     });

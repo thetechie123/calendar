@@ -101,6 +101,79 @@ test('overlapping scheduler runs use independent claims for morning and upcoming
   assert.deepEqual(sent.map(p => p.type), ['event_reminder']);
 });
 
+test('standalone event worker authenticates both key formats without changing delivery claims', async t => {
+  const origin = 'https://event-worker.example.invalid';
+  const previousEnv = process.env;
+  t.after(() => { process.env = previousEnv; });
+
+  const timed = event('Worker fixture', { start_time: '07:25:00' });
+  const sent = [];
+  const claims = new Set();
+  const paths = [];
+  let key;
+  let modern;
+  let denied = false;
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const request = new URL(input instanceof Request ? input.url : input);
+    assert.equal(request.origin, origin);
+    const headers = new Headers(init.headers);
+    assert.equal(headers.get('apikey'), key);
+    assert.equal(headers.get('authorization'), modern ? null : 'Bearer ' + key);
+    assert.ok(!request.href.includes(key));
+    if (modern) assert.equal(init.redirect, 'error');
+    paths.push(request.pathname);
+
+    if (request.pathname === '/rest/v1/events') {
+      assert.equal(request.searchParams.get('temple_id'), 'eq.tirumala-main');
+      assert.equal(request.searchParams.get('notification_eligible'), 'eq.true');
+      if (denied) return Response.json({ message: key }, { status: 401 });
+      return Response.json([timed, unknown, cancelled]);
+    }
+    if (request.pathname === '/rest/v1/rpc/list_srivari_push_recipients') {
+      return Response.json([{ id: 'fixture-recipient' }]);
+    }
+    assert.equal(request.pathname, '/rest/v1/rpc/claim_srivari_push');
+    const params = JSON.parse(init.body);
+    assert.equal(params.p_subscription, 'fixture-recipient');
+    const identity = params.p_type + ':' + params.p_entity;
+    const accepted = !claims.has(identity);
+    claims.add(identity);
+    return Response.json(accepted);
+  });
+
+  const options = { ready: async () => true, send: async (_, __, payload) => {
+    sent.push(payload.type);
+    return 'accepted';
+  } };
+  for (const fixture of ['sb_secret_!TEST-ONLY:srivari-worker!', 'synthetic.legacy.jwt']) {
+    key = fixture;
+    modern = key.startsWith('sb_secret_');
+    process.env = { SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: key };
+    claims.clear();
+    sent.length = 0;
+    paths.length = 0;
+    const first = await processEventNotifications(at('07:00:00'), options);
+    const duplicate = await processEventNotifications(at('07:00:00'), options);
+    assert.equal(first.success, true);
+    assert.equal(first.accepted, 2);
+    assert.equal(duplicate.success, true);
+    assert.equal(duplicate.accepted, 0);
+    assert.deepEqual(sent, ['event_morning', 'event_reminder']);
+    assert.deepEqual([...claims], ['event_morning:' + day, 'event_30min:' + timed.id + '_' + day]);
+    assert.equal(paths.filter(path => path === '/rest/v1/events').length, 2);
+  }
+
+  // A rejected request can echo input headers. Keep the upstream error out of worker logs.
+  const warning = t.mock.method(console, 'error', () => {});
+  key = 'sb_secret_!TEST-ONLY:rejected-worker!';
+  modern = true;
+  process.env = { SUPABASE_URL: origin, SUPABASE_SERVICE_ROLE_KEY: key };
+  denied = true;
+  const failure = await processEventNotifications(at('07:00:00'), options);
+  assert.deepEqual(failure, { success: false });
+  assert.deepEqual(warning.mock.calls.map(call => call.arguments), [['Could not read Srivari events.']]);
+});
+
 test('administrator dispatch completes despite another lane and Telegram being unavailable', async () => {
   const completed = [];
   let advanced = false;

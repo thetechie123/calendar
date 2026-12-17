@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tirumala-utsavam-v9';
+const CACHE_NAME = 'tirumala-utsavam-v10';
 const PUSH_HISTORY_CACHE = 'tirumala-push-history-v1';
 const ASSETS_TO_CACHE = [
   '/',

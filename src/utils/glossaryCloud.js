@@ -24,7 +24,6 @@ export async function pullGlossaryFromCloud() {
     const response = await fetch(url, {
       headers: {
         apikey: config.apiKey,
-        Authorization: `Bearer ${config.apiKey}`,
         "Content-Type": "application/json",
         ...(config.schema !== "public" && { "Accept-Profile": config.schema })
       }

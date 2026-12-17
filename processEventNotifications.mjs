@@ -1,6 +1,6 @@
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
-import { createClient } from '@supabase/supabase-js';
+import { createEventWorkerClient } from './eventWorkerSupabase.mjs';
 import { initWebPush, sendClaimedPush } from './pushDispatcher.mjs';
 import { getISTNowComponents, formatTime12Hr, getConfirmedStartTime } from './src/utils/indiaTime.js';
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
@@ -100,7 +100,7 @@ export async function processEventNotifications(overrideNowDate = null, options 
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!options.client && (!url || !key)) return { success: false, reason: 'missing_env_vars' };
 
-  const client = options.client ?? createClient(url, key);
+  const client = options.client ?? createEventWorkerClient(url, key);
   const ready = options.ready ?? initWebPush;
   const send = options.send ?? sendClaimedPush;
   const clock = options.clock ?? (() => overrideNowDate == null ? Date.now() : nowIST.dateObj.getTime());
@@ -189,14 +189,13 @@ export async function processEventNotifications(overrideNowDate = null, options 
 }
 
 if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const run = process.argv.includes('--test')
-    ? import(new URL('./tests/release12Timing.test.mjs', import.meta.url).href)
-    : processEventNotifications().then(result => {
-      if (!result.success) process.exitCode = 1;
-      console.info('Srivari dispatch:', JSON.stringify(result));
+  if (process.argv.includes('--test')) {
+    import(new URL('./tests/release12Timing.test.mjs', import.meta.url).href).catch(() => {
+      console.error('Srivari worker self-tests could not run.');
+      process.exitCode = 1;
     });
-  run.catch(() => {
-    console.error('Srivari worker execution failed.');
+  } else {
+    console.error('Release 1.2 Srivari delivery requires the notification dispatcher.');
     process.exitCode = 1;
-  });
+  }
 }

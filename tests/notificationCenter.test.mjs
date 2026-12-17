@@ -188,11 +188,17 @@ test('legacy admin CLI skips managed jobs and checks copy before looking up reci
     process.env.VITE_VAPID_PUBLIC_KEY = keys.getPublicKey().toString('base64url');
     process.env.VAPID_SUBJECT = 'mailto:fixture@example.invalid';
     process.env.VITE_SUPABASE_URL = 'https://outbox-fixture.invalid';
-    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-service-key';
+    const key = process.argv[2];
+    const modern = key.startsWith('sb_secret_');
+    process.env.SUPABASE_SERVICE_ROLE_KEY = key;
     const calls = [];
     globalThis.fetch = async (input, init) => {
       const url = new URL(input);
       assert.equal(url.origin, 'https://outbox-fixture.invalid');
+      const headers = new Headers(init.headers);
+      assert.equal(headers.get('apikey'), key);
+      assert.equal(headers.get('authorization'), modern ? null : 'Bearer ' + key);
+      assert.equal(init.redirect, 'error');
       const payload = init.body ? JSON.parse(init.body) : null;
       let result;
       if (url.pathname === '/rest/v1/admin_custom_notifications' && init.method === 'GET') {
@@ -227,7 +233,51 @@ test('legacy admin CLI skips managed jobs and checks copy before looking up reci
     '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
     fileURLToPath(new URL('../processAdminNotifications.mjs', import.meta.url)),
   ];
-  await promisify(execFile)(process.execPath, args, { timeout: 10_000 });
+  for (const key of ['synthetic.legacy.jwt', 'sb_secret_!TEST-ONLY:admin-worker!']) {
+    await promisify(execFile)(process.execPath, [...args, key], { timeout: 10_000 });
+  }
+});
+
+test('legacy admin can read an older schema but never broadens a claim or retries an authentication failure', async t => {
+  const { createEventWorkerClient } = await import('../eventWorkerSupabase.mjs');
+  const { processPendingAdminNotifications } = await import('../processAdminNotifications.mjs');
+  const key = 'sb_secret_!TEST-ONLY:admin-schema!';
+  const client = createEventWorkerClient('https://outbox-fixture.invalid', key);
+  let scenario = 'before-migration';
+  const calls = [];
+  t.mock.method(console, 'log', () => {});
+  const errors = t.mock.method(console, 'error', () => {});
+  t.mock.method(globalThis, 'fetch', async (input, init) => {
+    const url = new URL(input);
+    const headers = new Headers(init.headers);
+    assert.equal(url.origin, 'https://outbox-fixture.invalid');
+    assert.equal(headers.get('apikey'), key);
+    assert.equal(headers.get('authorization'), null);
+    assert.equal(init.redirect, 'error');
+    if (url.pathname.endsWith('/admin_custom_notifications')) {
+      assert.equal(init.method, 'GET');
+      assert.equal(url.searchParams.get('status'), 'eq.pending');
+      const filter = url.searchParams.get('announcement_id');
+      calls.push(filter);
+      if (!filter) return Response.json([{ id: 'possible-race', title: 'Update', body: 'Details' }]);
+      if (scenario === 'before-migration') {
+        return Response.json({ code: '42703', message: 'column announcement_id does not exist' }, { status: 400 });
+      }
+      return Response.json({ code: 'PGRST301', message: key }, { status: 401 });
+    }
+    assert.equal(url.pathname, '/rest/v1/rpc/claim_admin_notification');
+    assert.equal(JSON.parse(init.body).p_notification_id, 'possible-race');
+    calls.push('legacy claim');
+    return Response.json(false);
+  });
+  const opts = { supabase: client, legacyOnly: true, ready: async () => true, dispatch: () => assert.fail('No send after refused claim') };
+  assert.equal(await processPendingAdminNotifications(opts), true);
+  assert.deepEqual(calls, ['is.null', null, 'legacy claim']);
+  calls.length = 0;
+  scenario = 'denied';
+  assert.equal(await processPendingAdminNotifications(opts), false);
+  assert.deepEqual(calls, ['is.null']);
+  assert.ok(errors.mock.calls.every(call => !JSON.stringify(call.arguments).includes(key)));
 });
 
 test('managed worker skips legacy jobs and reports refusal and uncertain outcomes separately', async () => {
@@ -305,12 +355,12 @@ test('scheduler CLI reports an unavailable database instead of a successful exit
     };
     process.on('exit', () => assert(requests > 0));
   `;
-  for (const filename of ['processEventNotifications.mjs', 'processAdminNotifications.mjs']) {
+  for (const filename of ['processLegacyEventNotifications.mjs', 'processAdminNotifications.mjs']) {
     await assert.rejects(promisify(execFile)(process.execPath, [
       '--import=data:text/javascript;base64,' + Buffer.from(fixture).toString('base64'),
       fileURLToPath(new URL('../' + filename, import.meta.url)),
     ], { timeout: 15_000 }), error => error.code === 1
-      && /Could not read Srivari events|Failed to fetch pending notifications/.test(error.stderr)
+      && /Failed to fetch legacy events|Failed to fetch pending notifications/.test(error.stderr)
       && !error.stderr.includes('Synthetic database outage'));
   }
 });

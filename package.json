@@ -11,14 +11,14 @@
     "worker": "node telegram-worker.mjs",
     "telegram-poll": "node telegram-poll.mjs",
     "process-admin-notifications": "node processAdminNotifications.mjs",
-    "process-event-notifications": "node processEventNotifications.mjs",
+    "process-event-notifications": "node processLegacyEventNotifications.mjs",
     "process-personal-reminders": "node processPersonalReminders.mjs",
     "sync-events": "node --env-file=.telegram.env syncEventsToCloud.mjs",
     "test:telegram": "node tests/telegramTokenParser.test.mjs",
     "test:notifications:browser": "node tests/release11Notifications.browser.mjs",
     "test:notification-center:browser": "node tests/notificationCenter.browser.mjs",
     "test:security": "node tests/security-migrations.test.mjs",
-    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs tests/notificationCenter.test.mjs tests/release12Timing.test.mjs"
+    "test": "node tests/eventTimingAndStatus.test.mjs && node tests/telegramTokenParser.test.mjs && node tests/cloudSyncAndMerge.test.mjs && node --test tests/aboutSeo.test.mjs tests/retiredRoutes.test.mjs tests/release11Calendar.test.mjs tests/release11Notifications.test.mjs tests/notificationCenter.test.mjs tests/release12Timing.test.mjs tests/legacyEventWorker.test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.112.3",

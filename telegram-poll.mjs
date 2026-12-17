@@ -1,6 +1,6 @@
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions/index.js";
-import { createClient } from "@supabase/supabase-js";
+import { createEventWorkerClient as createWorkerClient } from "./eventWorkerSupabase.mjs";
 import {
   parseTelegramTokenMessage,
   parseIssueStartToIso,
@@ -52,7 +52,7 @@ const telegramClient = new TelegramClient(
   }
 );
 
-const supabase = createClient(
+const supabase = createWorkerClient(
   supabaseUrl,
   supabaseServiceRoleKey
 );

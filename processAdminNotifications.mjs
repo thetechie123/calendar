@@ -1,5 +1,5 @@
 import { pathToFileURL } from "node:url";
-import { createClient } from "@supabase/supabase-js";
+import { createEventWorkerClient as createWorkerClient } from "./eventWorkerSupabase.mjs";
 import { dispatchWebPushNotification, initWebPush, sendClaimedPush } from "./pushDispatcher.mjs";
 import { canUseEnglishAnnouncementCopy } from "./src/utils/notificationCopy.js";
 import { announcementPushPath } from "./src/utils/announcementLinks.js";
@@ -42,6 +42,31 @@ async function attemptAnnouncement({ supabase, id, send, batchSize, signal, site
   return outcomes;
 }
 
+async function readLegacyOutbox(supabase, limit) {
+  const pending = columns => supabase
+    .from("admin_custom_notifications")
+    .select(columns)
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(limit);
+  const response = await pending("id, title, body, url, announcement_id").is("announcement_id", null);
+  if (response.error?.code !== "42703" || !/\bannouncement_id\b/.test(response.error.message ?? "")) return response;
+  // Before migration 3 the column is absent. The atomic legacy RPC still owns the claim if migration 3 commits between the read and the claim.
+  return pending("id, title, body, url");
+}
+
+function readAnnouncementOutbox(supabase, { managed, rehearsalOutboxId, queueLimit }) {
+  const queue = supabase
+    .from("admin_custom_notifications")
+    .select("id, title, body, url, announcement_id")
+    .or(`status.eq.pending,and(announcement_id.not.is.null,status.eq.dispatching,lease_until.lte.${new Date().toISOString()})`)
+    .order("created_at", { ascending: true })
+    .limit(queueLimit);
+  if (managed) queue.not("announcement_id", "is", null);
+  if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId).not("snapshot_at", "is", null);
+  return queue;
+}
+
 export async function processPendingAdminNotifications({
   supabase, ready = initWebPush, send = sendClaimedPush, dispatch = dispatchWebPushNotification,
   batchSize = 250, signal, rehearsalOutboxId = /** @type {string | undefined} */ (undefined), managedOnly = false, legacyOnly = false, queueLimit = 10,
@@ -56,16 +81,9 @@ export async function processPendingAdminNotifications({
   const result = (success, reason) => managed ? { success, ...totals, ...(reason ? { reason } : {}) } : success;
   if (signal?.aborted) return result(false, 'deadline');
   try {
-    const queue = supabase
-      .from("admin_custom_notifications")
-      .select("id, title, body, url, announcement_id")
-      .or(`status.eq.pending,and(announcement_id.not.is.null,status.eq.dispatching,lease_until.lte.${new Date().toISOString()})`)
-      .order("created_at", { ascending: true })
-      .limit(queueLimit);
-    if (managed) queue.not("announcement_id", "is", null);
-    else if (legacyOnly) queue.is("announcement_id", null);
-    if (rehearsalOutboxId) queue.eq("id", rehearsalOutboxId).not("snapshot_at", "is", null);
-    const { data: pendingNotifs, error: fetchErr } = await queue;
+    const { data: pendingNotifs, error: fetchErr } = await (legacyOnly && !managed
+      ? readLegacyOutbox(supabase, queueLimit)
+      : readAnnouncementOutbox(supabase, { managed, rehearsalOutboxId, queueLimit }));
 
     if (fetchErr) {
       console.error("[ADMIN PUSH ERROR] Failed to fetch pending notifications.");
@@ -115,10 +133,7 @@ export async function processPendingAdminNotifications({
 
       if (claimErr) {
         completed = false;
-        console.error(
-          `[ADMIN PUSH ERROR] Claim failed for notification ${notif.id}:`,
-          claimErr.message || claimErr
-        );
+        console.error("[ADMIN PUSH ERROR] Could not claim a legacy notification.");
         continue;
       }
 
@@ -204,7 +219,7 @@ if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(pro
     process.exitCode = 1;
   } else {
     // GitHub Actions keeps serving the legacy outbox until its approved handoff.
-    processPendingAdminNotifications({ supabase: createClient(url, key), legacyOnly: true })
+    processPendingAdminNotifications({ supabase: createWorkerClient(url, key), legacyOnly: true })
       .then(success => { if (!success) process.exitCode = 1; })
       .catch(() => {
         console.error('Administrator outbox processor execution failed.');
