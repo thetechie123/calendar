@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createEventWorkerClient as createWorkerClient } from "./eventWorkerSupabase.mjs";
 import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 
 const supabaseUrl = process.env.VITE_SUPABASE_URL;
@@ -11,7 +11,7 @@ if (!supabaseUrl || !supabaseServiceRoleKey) {
   process.exit(1);
 }
 
-const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+const supabase = createWorkerClient(supabaseUrl, supabaseServiceRoleKey);
 
 export async function processPendingAdminNotifications() {
   console.log(
