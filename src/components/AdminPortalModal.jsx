@@ -8,7 +8,7 @@ import AdminEventEditor from "./admin/AdminEventEditor";
 import AdminNotificationManager from "./admin/AdminNotificationManager";
 import React, { useState, useEffect } from 'react';
 import { X, Plus, ShieldCheck, Ticket, Lock, LogOut, MessageSquare, FileSpreadsheet, Search, Eye, CheckCircle, Cloud, RefreshCw, Database, Server, Video, Bell } from 'lucide-react';
-import {getCloudConfig, saveCloudConfig, pushEventsToCloud, getLastSyncTime, uploadFileToSupabaseStorage } from '../utils/cloudSync';
+import {getCloudConfig, pushEventsToCloud, getLastSyncTime, uploadFileToSupabaseStorage } from '../utils/cloudSync';
 import { compressImageFile } from '../utils/eventStatus';
 
 export default function AdminPortalModal({
@@ -108,19 +108,12 @@ useEffect(() => {
   const [viewingScreenshotModal, setViewingScreenshotModal] = useState(null);
 
   // Cloud Sync State
-  const [cloudConfig, setCloudConfigState] = useState(() => getCloudConfig());
+  const cloudConfig = getCloudConfig();
   const [isSyncing, setIsSyncing] = useState(false);
   const [syncStatusMsg, setSyncStatusMsg] = useState('');
   const [lastSyncTime, setLastSyncTime] = useState(() => getLastSyncTime());
 
-  const handleSaveCloudConfig = (e) => {
-    e.preventDefault();
-    saveCloudConfig(cloudConfig);
-    setSyncStatusMsg('Cloud configuration saved!');
-  };
-
   const handleTriggerCloudSync = async () => {
-    saveCloudConfig(cloudConfig);
     setIsSyncing(true);
     setSyncStatusMsg('Synchronizing temple events to cloud database...');
 
@@ -321,6 +314,7 @@ const handleLogin = async (e) => {
             <button
               type="button"
               onClick={() => setActiveAdminTab('notifications')}
+              aria-label="Manage notifications"
               className={`px-3 py-1.5 rounded-lg text-xs font-extrabold flex items-center gap-1.5 transition-all ${
                 activeAdminTab === 'notifications'
                   ? 'bg-gradient-to-r from-[#FF5722] to-[#FFD700] text-black shadow'
@@ -328,7 +322,7 @@ const handleLogin = async (e) => {
               }`}
             >
               <Bell className="w-3.5 h-3.5" />
-              <span>{lang === 'en' ? 'Push Alerts' : 'పుష్ నోటిఫికేషన్లు'}</span>
+              <span lang="en">Notifications</span>
             </button>
           </div>
         )}
@@ -442,13 +436,11 @@ const handleLogin = async (e) => {
 
       {isAdminLoggedIn && activeAdminTab === "cloud-sync" && (
   <AdminCloudSync
-    cloudConfig={cloudConfig}
-    setCloudConfigState={setCloudConfigState}
+    isConfigured={Boolean(cloudConfig.endpointUrl && cloudConfig.apiKey)}
     isSyncing={isSyncing}
     syncStatusMsg={syncStatusMsg}
     lastSyncTime={lastSyncTime}
     handleTriggerCloudSync={handleTriggerCloudSync}
-    handleSaveCloudConfig={handleSaveCloudConfig}
   />
 )}
 
@@ -512,8 +504,8 @@ const handleLogin = async (e) => {
 {/* ADMIN CUSTOM WEB PUSH NOTIFICATION TAB */}
 {isAdminLoggedIn && activeAdminTab === "notifications" && (
   <AdminNotificationManager
-    lang={lang}
     themeMode={themeMode}
+    events={events}
   />
 )}
 

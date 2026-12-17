@@ -13,11 +13,11 @@ const date = '2026-12-01';
 const festival = { id: 'festival', templeId: temple, startDate: date, category: 'special-puja' };
 const srivani = VAIKUNTHA_2026_RELEASES[0];
 
-test('SRIVANI is never automatic; manual reminders stop at 10 AM IST', () => {
-  for (const time of ['09:59:59', '10:00:00', '10:00:01']) {
+test('SRIVANI is never automatic; manual reminders close 15 minutes before 10 AM IST', () => {
+  for (const time of ['09:45:00', '09:45:01', '10:00:00']) {
     const now = at('2026-11-28', time);
     assert.equal(findDailyAlertEvent([srivani], now), undefined);
-    assert.equal(getReminderStart(srivani, now), time < '10:00:00' ? at('2026-11-28', '10:00:00') : null);
+    assert.equal(getReminderStart(srivani, now), time <= '09:45:00' ? at('2026-11-28', '10:00:00') : null);
     const eligibleQuota = { ...srivani, notificationEligible: true };
     assert.equal(findDailyAlertEvent([eligibleQuota], now), time < '10:00:00' ? eligibleQuota : undefined);
   }
@@ -32,7 +32,7 @@ test('earlier than 10 AM on November 30 and December 1, manual reminders remain 
     const morning = at(d, '07:00:00');
     const start = getReminderStart(event, morning);
     assert.equal(start, at(d, '10:00:00'));
-    assert.equal(getReminderTime(start, morning), at(d, '08:00:00'));
+    assert.equal(getReminderTime(start, morning), at(d, '09:40:00'));
     assert.equal(findDailyAlertEvent([event], morning), undefined);
   }
 });
@@ -40,9 +40,9 @@ test('earlier than 10 AM on November 30 and December 1, manual reminders remain 
 test('Supabase notification and cancellation flags normalize and do not suppress manual opt-in', () => {
   const now = at(date, '06:00:00');
   for (const flag of [false, 'false', 0, '0']) {
-    const event = { ...festival, notification_eligible: flag };
+    const event = { ...festival, notification_eligible: flag, startTime: '13:00' };
     assert.equal(findDailyAlertEvent([event], now), undefined);
-    assert.equal(getReminderStart(event, now), at(date, '07:00:00'));
+    assert.equal(getReminderStart(event, now), at(date, '13:00:00'));
   }
   for (const flag of [true, 'true', 1, '1']) {
     const event = { ...festival, notification_eligible: flag };
@@ -56,11 +56,11 @@ test('Supabase notification and cancellation flags normalize and do not suppress
 });
 
 test('date-only, timed, multi-day, and retired events use their respective boundaries', () => {
-  assert.equal(getReminderStart(festival, at(date, '06:59:59')), at(date, '07:00:00'));
+  assert.equal(getReminderStart(festival, at(date, '06:59:59')), null);
   assert.equal(getReminderStart(festival, at(date, '07:00:00')), null);
   assert.equal(findDailyAlertEvent([festival], at(date, '16:00:00')), festival);
   const timed = { ...festival, startTime: '10:01:30' };
-  assert.equal(getReminderStart(timed, at(date, '10:01:29')), at(date, '10:01:30'));
+  assert.equal(getReminderStart(timed, at(date, '09:46:30')), at(date, '10:01:30'));
   assert.equal(getReminderStart(timed, at(date, '10:01:30')), null);
   const multi = { ...timed, endDate: '2026-12-02' };
   assert.equal(getReminderStart(multi, at('2026-12-02', '06:00:00')), null);

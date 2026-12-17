@@ -26,6 +26,13 @@ const fakeUser = {
   app_metadata: {}, user_metadata: {}, created_at: "2026-01-01T00:00:00Z", factors: [],
 };
 const b64 = value => Buffer.from(JSON.stringify(value)).toString("base64url");
+let timingFixture = {
+  id: 'admin-time-fixture', title: 'Synthetic timing fixture', temple_id: 'tirumala-main',
+  start_date: '2027-01-02', end_date: '2027-01-04',
+  start_time: '13:00:00', end_time: '20:00:00', timing_source: 'admin',
+};
+const eventWrites = [];
+let manualSyncRequests = 0;
 let issuance = 0;
 let lifetime = 3600;
 const tokens = (aal, seconds = lifetime) => {
@@ -66,11 +73,24 @@ let pendingFactor;
 let holdStatus;
 let holdRefresh;
 const verifiedFactors = [];
+const announcementRequests = [];
+const announcements = new Map();
 try {
   browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
   const theme = process.env.MFA_TEST_THEME === "dark" ? "dark" : "light";
   await context.addInitScript(theme => {
+    const legacyKey = "tirumala_cloud_config";
+    localStorage.setItem(legacyKey, JSON.stringify({ apiKey: "synthetic-obsolete-key" }));
+    localStorage.setItem("tirumala_cloud_last_sync", "2026-01-01T00:00:00.000Z");
+    const getItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key === legacyKey) {
+        window.legacyCloudConfigRead = true;
+        return null;
+      }
+      return getItem.call(this, key);
+    };
     localStorage.setItem("tirumala_theme_mode_v2", JSON.stringify(theme));
     localStorage.setItem("tirumala_feedback_submissions", JSON.stringify([{
       id: "synthetic-feedback", refNumber: "FIXTURE-1", title: "Private fixture feedback",
@@ -96,6 +116,46 @@ try {
         json = tokens("aal1");
         break;
       case "/auth/v1/user": json = fakeUser; break;
+      case "/rest/v1/events":
+        if (req.method() === 'POST') {
+          const rows = req.postDataJSON();
+          if (rows.length > 1) {
+            const token = (req.headers().authorization || '').split(' ')[1];
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+            assert.equal(claims.aal, 'aal2');
+            assert.ok(rows.some(row => row.id === timingFixture.id));
+            manualSyncRequests++;
+            json = rows;
+            break;
+          }
+          const [row] = rows;
+          eventWrites.push(row);
+          assert.equal(row.id, timingFixture.id);
+          timingFixture = { ...timingFixture, ...row };
+        }
+        json = [timingFixture];
+        break;
+      case "/rest/v1/rpc/list_notification_announcements":
+        json = [...announcements.values()];
+        break;
+      case "/rest/v1/rpc/save_notification_announcement": {
+        const payload = req.postDataJSON();
+        announcementRequests.push(payload);
+        const current = announcements.get(payload.p_id);
+        if (!current?.publication_mode) {
+          const published = payload.p_action !== "draft";
+          announcements.set(payload.p_id, {
+            id: payload.p_id, revision: payload.p_revision + 1, title: payload.p_title, body: payload.p_body,
+            event_id: payload.p_event_id, publication_mode: published ? payload.p_action : null,
+            published_at: published ? "2026-12-09T00:00:00Z" : null,
+            push_status: payload.p_action === "notify" ? "pending" : null,
+            retry_version: 0, success_count: 0, failure_count: 0, deactivated_count: 0,
+            retryable_count: 0, unknown_count: 0, skipped_count: 0,
+          });
+        }
+        json = payload.p_id;
+        break;
+      }
       case "/rest/v1/rpc/admin_mfa_status": {
         if (expired) {
           status = 401;
@@ -143,7 +203,7 @@ try {
   const page = await context.newPage();
   await page.clock.install();
   const authenticator = page.getByRole("heading", { name: "Administrator authenticator" });
-  const alerts = page.getByRole("button", { name: "Push Alerts", exact: true });
+  const alerts = page.getByRole("button", { name: "Manage notifications", exact: true });
   const inbox = page.getByRole("button", { name: /Devotee Inbox/ }).last();
   async function passwordLogin() {
     await page.locator('button[title="Admin Login"]').click();
@@ -178,6 +238,12 @@ try {
   }
 
   await page.goto(base);
+  assert.deepEqual(await page.evaluate(() => ({
+    removed: !Object.keys(localStorage).includes("tirumala_cloud_config"),
+    read: window.legacyCloudConfigRead === true,
+    lastSync: localStorage.getItem("tirumala_cloud_last_sync"),
+  })), { removed: true, read: false, lastSync: "2026-01-01T00:00:00.000Z" });
+  console.log("PASS startup deletes only the obsolete Cloud Sync entry without reading it.");
   await passwordLogin();
   assert.equal(await page.locator("body").evaluate(body => body.classList.contains("light-theme")), theme === "light");
   await assertReadable(authenticator);
@@ -220,6 +286,56 @@ try {
   assert.equal(challengeCount, 3);
   assert.deepEqual(fakeUser.factors.map(factor => factor.friendly_name), ["Primary authenticator", "Spare authenticator"]);
 
+  await page.getByRole("button", { name: "Cloud Sync", exact: true }).last().click();
+  await page.getByRole("heading", { name: "Cloud Database Sync Manager" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /Copy Supabase SQL Setup Script/ }).count(), 0);
+  assert.equal(await page.getByText(/API Key.*service key/).count(), 0);
+  await page.getByRole("button", { name: "Sync Now", exact: true }).click();
+  await page.getByText(/Events Synchronized to Supabase Cloud Successfully/).waitFor();
+  assert.equal(manualSyncRequests, 1);
+  console.log("PASS configured Cloud Sync uses an authenticated AAL2 session.");
+
+  await alerts.click();
+  const publisher = page.locator("section").filter({ has: page.getByRole("heading", { name: "Publish a public announcement" }) });
+  const title = publisher.getByLabel("English title");
+  const body = publisher.getByLabel("English message");
+  const reviewed = publisher.getByRole("checkbox", { name: "I reviewed the title and message in English." });
+  const publish = publisher.getByRole("button", { name: "Publish & notify", exact: true });
+  await title.fill("Pilgrim information");
+  await body.fill("English and తెలుగు");
+  await publisher.getByText("Use English letters, numbers, and standard punctuation in both fields.").waitFor();
+  assert.equal(await publish.isEnabled(), false);
+  assert.equal(await reviewed.isEnabled(), false);
+  await body.fill("Visit the pilgrim desk today.");
+  assert.equal(await publish.isEnabled(), false);
+  await publisher.getByRole("button", { name: "Save draft", exact: true }).click();
+  await publisher.getByText("Draft saved.", { exact: true }).waitFor();
+  const draftRequest = announcementRequests[0];
+  assert.equal(draftRequest.p_action, "draft");
+  assert.equal(draftRequest.p_english_reviewed, false);
+  await reviewed.check();
+  await body.fill("Visit the pilgrim desk tomorrow.");
+  assert.equal(await reviewed.isChecked(), false);
+  assert.equal(await publish.isEnabled(), false);
+  await reviewed.check();
+  await publish.click();
+  assert.equal(announcementRequests.length, 1);
+  await publisher.getByRole("button", { name: "Confirm publish & notify", exact: true }).click();
+  await publisher.getByText("Announcement published. Web Push queued.", { exact: true }).waitFor();
+  assert.deepEqual(announcementRequests[1], {
+    p_id: draftRequest.p_id, p_revision: 1, p_action: "notify",
+    p_title: "Pilgrim information", p_body: "Visit the pilgrim desk tomorrow.",
+    p_event_id: null, p_event_date: null, p_english_reviewed: true,
+  });
+  await publisher.getByRole("button", { name: "New announcement" }).click();
+  await title.fill("Pilgrim hours");
+  await body.fill("See today's hours.");
+  await reviewed.check();
+  await publisher.getByRole("button", { name: "Publish to History only" }).click();
+  await publisher.getByText("Announcement published. History only.", { exact: true }).waitFor();
+  assert.equal(announcementRequests[2].p_action, "history");
+  assert.notEqual(announcementRequests[2].p_id, draftRequest.p_id);
+
   // A stale successful access response must not reopen a downgraded session.
   await inbox.click();
   await page.getByText("Private fixture feedback", { exact: true }).waitFor();
@@ -257,6 +373,40 @@ try {
   lifetime = 180;
   await verifyCode();
   assert.equal(verifiedFactors.at(-1), "fixture-factor-2");
+
+  const occurrenceUrl = base + '/calendar?event=admin-time-fixture&eventDay=2027-01-02';
+  await page.goto(occurrenceUrl);
+  await page.getByRole('button', { name: 'Edit Event', exact: true }).click();
+  const start = page.getByLabel('Start time (optional)', { exact: true });
+  const end = page.getByLabel('End time (optional)', { exact: true });
+  assert.match(await start.inputValue(), /^13:00/);
+  assert.match(await end.inputValue(), /^20:00/);
+  await page.getByRole('button', { name: 'Clear start time' }).click();
+  assert.equal(await start.inputValue(), '');
+  assert.match(await end.inputValue(), /^20:00/);
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/rest/v1/events') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Save Changes' }).click(),
+  ]);
+  assert.equal(eventWrites.at(-1).start_time, null);
+  assert.equal(eventWrites.at(-1).end_time, '20:00:00');
+  assert.equal(eventWrites.at(-1).timing_source, 'unknown');
+  assert.equal(eventWrites.at(-1).end_date, '2027-01-04');
+  await page.goto(occurrenceUrl);
+  await page.getByText('Start time unknown · Ends 8:00 PM (IST)', { exact: true }).filter({ visible: true }).waitFor();
+  await page.getByRole('button', { name: 'Edit Event', exact: true }).click();
+  assert.equal(await start.inputValue(), '');
+  await start.fill('15:15');
+  await page.getByRole('button', { name: 'Clear end time' }).click();
+  await Promise.all([
+    page.waitForResponse(response => response.url().includes('/rest/v1/events') && response.request().method() === 'POST'),
+    page.getByRole('button', { name: 'Save Changes' }).click(),
+  ]);
+  assert.equal(eventWrites.at(-1).start_time, '15:15');
+  assert.equal(eventWrites.at(-1).end_time, null);
+  assert.equal(eventWrites.at(-1).timing_source, 'admin');
+  assert.equal(new Set(eventWrites.map(row => row.id)).size, 1);
+  console.log('PASS clear, edit, upsert, and reload optional event timing.');
 
   // Advance past JWT expiry while refresh is stalled to exercise the local cutoff.
   let finishRefresh;

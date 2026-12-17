@@ -4,6 +4,8 @@
  * Handles payload signing, atomic duplicate logging, and dead subscription cleanup.
  */
 
+import { Buffer } from "node:buffer";
+import process from "node:process";
 import { ECDH } from "node:crypto";
 import { isSupportedPushEndpoint } from "./src/utils/pushEndpoint.js";
 
@@ -30,7 +32,7 @@ export function canSendToSubscription({ endpoint, p256dh, auth }) {
   }
 }
 
-async function initWebPush() {
+export async function initWebPush() {
   if (isVapidConfigured) return true;
 
   if (!VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY) {
@@ -39,8 +41,8 @@ async function initWebPush() {
       const ecdh = crypto.createECDH("prime256v1");
       ecdh.setPrivateKey(Buffer.from(VAPID_PRIVATE_KEY, "base64url"));
       VAPID_PUBLIC_KEY = ecdh.getPublicKey().toString("base64url");
-    } catch (e) {
-      console.warn("[PUSH MODULE WARNING] Could not derive public key from private key:", e.message);
+    } catch {
+      console.warn("[PUSH MODULE WARNING] Could not derive the VAPID public key.");
     }
   }
 
@@ -59,10 +61,47 @@ async function initWebPush() {
     );
     isVapidConfigured = true;
     return true;
-  } catch (err) {
-    console.warn("[PUSH MODULE WARNING] web-push library or VAPID keys unconfigured:", err.message);
+  } catch {
+    console.warn("[PUSH MODULE WARNING] Web Push VAPID configuration failed.");
     return false;
   }
+}
+
+export async function sendClaimedPush(supabase, sub, payload, ttl, transport = sendPush) {
+  if (!canSendToSubscription(sub)) return 'failed';
+
+  let outcome;
+  let metadata;
+  try {
+    await transport(sub, payload, ttl);
+    outcome = 'accepted';
+    metadata = { last_success_at: new Date().toISOString(), failure_count: 0 };
+  } catch (error) {
+    const status = error.statusCode;
+    if (status === 404 || status === 410) {
+      outcome = 'expired';
+      metadata = { is_active: false, updated_at: new Date().toISOString() };
+    } else {
+      // HTTP 429 is a definite refusal. A timeout or upstream error may hide acceptance.
+      outcome = status === 429 ? 'retryable' : status >= 400 && status < 500 ? 'failed' : 'unknown';
+      metadata = { failure_count: (sub.failure_count || 0) + 1 };
+    }
+  }
+
+  try {
+    await supabase.from('push_subscriptions').update(metadata).eq('id', sub.id);
+  } catch {
+    // Delivery outcome comes from the provider, independently of subscriber metadata.
+  }
+  return outcome;
+}
+
+function sendPush(sub, payload, ttl) {
+  return webpush.sendNotification(
+    { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+    JSON.stringify(payload),
+    { timeout: 10000, ...(ttl == null ? {} : { TTL: ttl }) }
+  );
 }
 
 export async function dispatchWebPushNotification({
@@ -72,9 +111,11 @@ export async function dispatchWebPushNotification({
   payload,
   targetTempleId = null,
   targetSubscriptions = null,
+  prepare = initWebPush,
+  transport = sendPush,
 }) {
-  const ready = await initWebPush();
-  if (!ready || !webpush) {
+  const ready = await prepare();
+  if (!ready) {
     console.warn(
       `[PUSH SKIPPED] VAPID keys or web-push library unconfigured for ${notificationType}:${entityId}.`
     );
@@ -96,7 +137,7 @@ export async function dispatchWebPushNotification({
         .eq("is_active", true);
 
       if (fetchError) {
-        console.error("Error fetching active push subscriptions:", fetchError);
+        console.error("Could not read active push subscriptions.");
         return { success: false, error: fetchError };
       }
       subscriptions = rawSubs || [];
@@ -165,7 +206,7 @@ export async function dispatchWebPushNotification({
             skippedCount++;
             continue;
           }
-          console.error(`Claim error for sub ${sub.id}:`, directInsertErr);
+          console.error("Could not claim a push delivery.");
           failedCount++;
           continue;
         }
@@ -179,20 +220,8 @@ export async function dispatchWebPushNotification({
         continue;
       }
 
-      const pushSubscriptionObj = {
-        endpoint: sub.endpoint,
-        keys: {
-          p256dh: sub.p256dh,
-          auth: sub.auth,
-        },
-      };
-
       try {
-        await webpush.sendNotification(
-          pushSubscriptionObj,
-          JSON.stringify(payload),
-          { timeout: 10000 }
-        );
+        await transport(sub, payload);
 
         sentCount++;
 
@@ -206,7 +235,9 @@ export async function dispatchWebPushNotification({
           .eq("id", sub.id);
       } catch (pushErr) {
         const statusCode = pushErr.statusCode;
-        console.error(`Push delivery failed for sub ${sub.id} (HTTP ${statusCode || "unavailable"}).`);
+        const reportedStatus = Number.isInteger(statusCode) && statusCode >= 100 && statusCode <= 599
+          ? statusCode : "unavailable";
+        console.error(`Push delivery failed (HTTP ${reportedStatus}).`);
 
         // 3. Dead Subscription Cleanup on 404 or 410
         if (statusCode === 404 || statusCode === 410) {
@@ -240,7 +271,7 @@ export async function dispatchWebPushNotification({
       failedCount,
     };
   } catch (err) {
-    console.error("Unhandled error in dispatchWebPushNotification:", err);
+    console.error("Push dispatch could not finish.");
     return { success: false, error: err };
   }
 }

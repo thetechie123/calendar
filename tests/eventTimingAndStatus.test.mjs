@@ -168,28 +168,15 @@ const legacyEvent = {
   endTime: null
 };
 
-// 06:59 AM -> UPCOMING (defaults to 07:00 AM start)
-assert(
-  getEventStatus(legacyEvent, { dateStr: todayDateStr, totalMinutes: 6 * 60 + 59 }).status === 'UPCOMING',
-  '4A: Default timing: 06:59 AM IST -> UPCOMING (before default 07:00 AM)'
-);
-
-// 07:00 AM -> LIVE
-assert(
-  getEventStatus(legacyEvent, { dateStr: todayDateStr, totalMinutes: 7 * 60 }).status === 'LIVE',
-  '4B: Default timing: 07:00 AM IST -> LIVE (at default 07:00 AM)'
-);
-
-// 03:00 PM -> LIVE (no invented end time, remains active throughout date)
-assert(
-  getEventStatus(legacyEvent, { dateStr: todayDateStr, totalMinutes: 15 * 60 }).status === 'LIVE',
-  '4C: Default timing: 03:00 PM IST -> LIVE (remains active through the day)'
-);
+for (const totalMinutes of [419, 420, 900]) {
+  assert(getEventStatus(legacyEvent, { dateStr: todayDateStr, totalMinutes }).status === 'SCHEDULED',
+    '4: Missing start time keeps the event scheduled throughout its date');
+}
 
 // Next day -> COMPLETED
 assert(
   getEventStatus(legacyEvent, { dateStr: tomorrowDateStr, totalMinutes: 10 }).status === 'COMPLETED',
-  '4D: Default timing: Next day -> COMPLETED'
+  '4D: Unknown timing: Next day -> COMPLETED'
 );
 
 // -------------------------------------------------------------
@@ -286,8 +273,8 @@ assert(
 );
 
 assert(
-  formatEventTiming({}) === '7:00 AM',
-  '6M: formatEventTiming fallback -> "7:00 AM"'
+  formatEventTiming({}) === 'Start time unknown',
+  '6M: formatEventTiming fallback -> "Start time unknown"'
 );
 
 console.log('\n============================================================');

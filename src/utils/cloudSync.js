@@ -8,19 +8,10 @@ import { STORAGE_KEYS } from "../config/storageKeys";
 
 const getSupabase = () => import("./supabaseClient").then(m => m.supabase);
 
-const STORAGE_KEY_CONFIG = STORAGE_KEYS.CLOUD_CONFIG;
 const STORAGE_KEY_LAST_SYNC = STORAGE_KEYS.CLOUD_LAST_SYNC;
 
 export function getCloudConfig() {
   return CLOUD_CONFIG;
-}
-
-export function saveCloudConfig(config) {
-  try {
-    localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(config));
-  } catch (e) {
-    console.error('Error saving cloud config:', e);
-  }
 }
 
 export function getLastSyncTime() {
@@ -71,7 +62,7 @@ export async function pushEventsToCloud(events) {
       end_date: e.endDate,
       start_time: e.startTime || null,
       end_time: e.endTime || null,
-      timing_source: e.timingSource || (e.startTime ? 'admin' : 'default'),
+      timing_source: e.timingSource || (e.startTime ? 'admin' : 'unknown'),
       is_cancelled: normalizeEventFlag(e.isCancelled ?? e.is_cancelled, false),
       notification_eligible: normalizeEventFlag(e.notificationEligible ?? e.notification_eligible, true),
       category: e.category,
@@ -149,18 +140,13 @@ if (
       targetUrl = `${targetUrl}/events`;
     }
 
-    if (config.apiKey && !targetUrl.includes('apikey=')) {
-      const sep = targetUrl.includes('?') ? '&' : '?';
-      targetUrl = `${targetUrl}${sep}apikey=${encodeURIComponent(config.apiKey.trim())}`;
-    }
-
     const response = await fetch(targetUrl, {
       method: 'GET',
       signal: typeof AbortSignal.timeout === 'function' ? AbortSignal.timeout(10000) : undefined,
       headers: {
         'Content-Type': 'application/json',
         'apikey': config.apiKey || '',
-        'Authorization': config.apiKey ? `Bearer ${config.apiKey}` : ''
+        ...(config.schema !== 'public' && { 'Accept-Profile': config.schema })
       }
     });
 
@@ -177,9 +163,9 @@ if (
       templeId: e.temple_id || e.templeId,
       startDate: e.start_date || e.startDate,
       endDate: e.end_date || e.endDate,
-      startTime: e.start_time || e.startTime || null,
-      endTime: e.end_time || e.endTime || null,
-      timingSource: e.timing_source || e.timingSource || (e.start_time || e.startTime ? 'admin' : 'default'),
+      startTime: Object.hasOwn(e, 'start_time') ? e.start_time : e.startTime || null,
+      endTime: Object.hasOwn(e, 'end_time') ? e.end_time : e.endTime || null,
+      timingSource: e.timing_source || e.timingSource || ((Object.hasOwn(e, 'start_time') ? e.start_time : e.startTime) ? 'admin' : 'unknown'),
       isCancelled: normalizeEventFlag(e.is_cancelled ?? e.isCancelled, false),
       notificationEligible: normalizeEventFlag(e.notification_eligible ?? e.notificationEligible, true),
       category: e.category,

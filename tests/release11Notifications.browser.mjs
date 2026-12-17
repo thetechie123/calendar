@@ -55,27 +55,36 @@ async function until(predicate, failure) {
 }
 
 const browser = await chromium.launch({ executablePath: process.env.BROWSER_EXECUTABLE_PATH || undefined });
-async function open({ now, rows, eventId, stored = {} }) {
+async function open({ now, rows, eventId, stored = {}, failNative = false }) {
   const context = await browser.newContext({
     timezoneId: 'America/Los_Angeles', viewport: { width: 1360, height: 900 }, serviceWorkers: 'block'
   });
-  await context.addInitScript(({ saved, storageKey }) => {
+  await context.addInitScript(({ saved, storageKey, failNative }) => {
     const sent = [];
     window.mockNotifications = sent;
+    window.mockDisplayAttempts = [];
+    const attempt = (channel, title, options) => {
+      const message = { channel, title, body: options.body };
+      window.mockDisplayAttempts.push(message);
+      if (failNative) throw new Error('Fixture rejected native display');
+      sent.push(message);
+    };
     Object.defineProperty(window, 'Notification', {
       configurable: true,
       value: class {
         static permission = 'granted';
         static async requestPermission() { return 'granted'; }
-        constructor(title, options) { sent.push({ channel: 'reminder', title, body: options.body }); }
+        constructor(title, options) { attempt('reminder', title, options); }
       }
     });
     const registration = {
-      showNotification: async (title, options) => sent.push({ channel: 'daily', title, body: options.body })
+      showNotification: async (title, options) => attempt('daily', title, options),
+      pushManager: { getSubscription: async () => null },
     };
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { ready: Promise.resolve(registration), register: async () => registration }
+      value: { ready: Promise.resolve(registration), register: async () => registration,
+        getRegistration: async () => registration }
     });
     localStorage.setItem('tirumala_notifications_enabled', 'true');
     sessionStorage.setItem('tirumala_notif_prompted', 'true');
@@ -83,7 +92,7 @@ async function open({ now, rows, eventId, stored = {} }) {
       localStorage.setItem(storageKey, JSON.stringify(saved));
       sessionStorage.setItem('reminder-fixture-initialized', 'true');
     }
-  }, { saved: stored, storageKey: key });
+  }, { saved: stored, storageKey: key, failNative });
   await context.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin === base) return route.continue();
@@ -98,7 +107,7 @@ async function open({ now, rows, eventId, stored = {} }) {
     return route.abort();
   });
   const page = await context.newPage();
-  await page.clock.install({ time: new Date(now - 1) });
+  await page.clock.install({ time: new Date(now - 60_000) });
   await page.clock.pauseAt(new Date(now));
   await page.goto(base + '/calendar' + (eventId ? '?event=' + eventId : ''));
   if (eventId) await page.getByRole('button', { name: 'Close event details' }).waitFor();
@@ -110,7 +119,7 @@ const saved = page => page.evaluate(storageKey => JSON.parse(localStorage.getIte
 const remind = page => page.getByRole('button', { name: 'Remind Me', exact: true }).filter({ visible: true }).last();
 
 try {
-  for (const time of ['09:55:00', '10:00:00', '10:05:00']) {
+  for (const time of ['09:40:00', '09:55:00', '10:05:00']) {
     const now = at('2026-11-28', time);
     const overdue = { title: srivani.title, remindAt: now - 30_000 };
     const { context, page } = await open({
@@ -118,15 +127,15 @@ try {
     });
     await until(async () => !Object.hasOwn(await saved(page), srivani.id), 'Stored SRIVANI reminder was not pruned');
     assert(!((await sent(page)).some(message => message.body?.includes('SRIVANI'))));
-    if (time === '09:55:00') {
+    if (time === '09:40:00') {
       await remind(page).click();
       assert.equal((await saved(page))[srivani.id].startsAt, at('2026-11-28', '10:00:00'));
       // A suspended tab waking after the event starts must discard its pending alarm.
-      await page.clock.fastForward(6 * 60_000);
+      await page.clock.fastForward(21 * 60_000);
       assert(!Object.hasOwn(await saved(page), srivani.id));
       assert(!(await sent(page)).some(message => message.title.includes('SRIVANI')));
     } else {
-      assert.equal(await remind(page).count(), 0);
+      assert(await page.getByRole('button', { name: /The 15-minute advance reminder window has passed/ }).last().isDisabled());
     }
     await context.close();
   }
@@ -134,17 +143,21 @@ try {
   for (const event of [specialEntry, dip]) {
     const { context, page } = await open({ now: at(event.startDate, '07:00:00'), rows: [toCloud(event)], eventId: event.id });
     await remind(page).click();
-    assert.equal((await saved(page))[event.id].remindAt, at(event.startDate, '08:00:00'));
+    assert.equal((await saved(page))[event.id].remindAt, at(event.startDate, '09:40:00'));
     if (event === dip) {
       await page.reload();
       await page.getByRole('button', { name: 'Close event details' }).waitFor();
     }
-    await page.clock.fastForward(3_600_010);
-    await until(async () => (await sent(page)).some(message => message.title.includes(event.title)), 'Future reminder was not delivered');
-    assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
+    await page.clock.fastForward(9_600_010);
+    const reminderHistory = () => page.evaluate(() => Object.entries(localStorage)
+      .filter(([storageKey]) => storageKey.startsWith('tirumala_notification_entry:reminder:'))
+      .map(([, entry]) => JSON.parse(entry)));
+    await until(async () => (await reminderHistory()).some(entry => entry.eventId === event.id && entry.title === event.title),
+      'In-app reminder did not appear in History');
     assert(!Object.hasOwn(await saved(page), event.id));
     await page.clock.fastForward(30_000);
-    assert.equal((await sent(page)).filter(message => message.channel === 'reminder' && message.title.includes(event.title)).length, 1);
+    assert.equal((await reminderHistory()).filter(entry => entry.eventId === event.id).length, 1);
+    assert(!(await sent(page)).some(message => message.channel === 'reminder'));
     await context.close();
   }
 
@@ -159,12 +172,33 @@ try {
   };
   const dateOnlyCheck = await open({ now: at('2026-12-04', '04:00:00'), rows: [dateOnly], eventId: dateOnly.id });
   await until(async () => (await sent(dateOnlyCheck.page)).some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)), 'Date-only festival daily alert was not delivered');
-  await remind(dateOnlyCheck.page).click();
-  assert.equal((await saved(dateOnlyCheck.page))[dateOnly.id].remindAt, at('2026-12-04', '05:00:00'));
-  await remind(dateOnlyCheck.page).click();
-  await dateOnlyCheck.page.clock.fastForward(3_600_010);
-  assert(!(await sent(dateOnlyCheck.page)).some(message => message.channel === 'reminder'));
+  assert(await dateOnlyCheck.page.getByRole('button', { name: /A confirmed start time is required/ }).last().isDisabled());
+  assert.equal(await dateOnlyCheck.page.getByText('Start time unknown', { exact: true }).count() > 0, true);
+  assert(!Object.hasOwn(await saved(dateOnlyCheck.page) || {}, dateOnly.id));
   await dateOnlyCheck.context.close();
+
+  const rejectedEvent = { ...dateOnly, start_time: '05:20:00', title_te: 'ఉత్సవ సమాచారం' };
+  const rejected = await open({
+    now: at('2026-12-04', '04:00:00'), rows: [rejectedEvent], failNative: true,
+  });
+  await rejected.page.getByRole('button', { name: 'Switch to Telugu' }).click();
+  await rejected.page.getByRole('button', { name: rejectedEvent.title_te, exact: true }).click();
+  await remind(rejected.page).click();
+  await rejected.page.clock.fastForward(3_600_010);
+  const attempts = await rejected.page.evaluate(() => window.mockDisplayAttempts);
+  assert(attempts.some(message => message.channel === 'daily' && message.body.includes(dateOnly.title)));
+  assert(!attempts.some(message => message.channel === 'reminder'));
+  assert(attempts.every(message => !message.title.includes(rejectedEvent.title_te) && !message.body.includes(rejectedEvent.title_te)));
+  assert.deepEqual(await sent(rejected.page), []);
+  assert.equal(await rejected.page.evaluate(() => localStorage.getItem('tirumala_last_notified_date')), null);
+  await rejected.page.getByRole('button', { name: 'ఈ వివరాలను మూసివేయండి' }).click();
+  await rejected.page.getByRole('button', { name: /^Notifications, \d+ unread$/ }).click();
+  const panel = rejected.page.getByRole('dialog', { name: 'Notifications' });
+  await panel.getByText('In-app daily alert', { exact: true }).waitFor();
+  await panel.getByText('In-app reminder', { exact: true }).waitFor();
+  assert.equal(await panel.getByRole('link', { name: dateOnly.title, exact: true }).count(), 2);
+  assert.equal(await panel.getByText(rejectedEvent.title_te, { exact: true }).count(), 0);
+  await rejected.context.close();
 
   const cancelled = { ...festival, id: 'fixture-cancelled-festival', title: 'Cancelled Festival Fixture', is_cancelled: 'true' };
   const blocked = await open({ now: at('2026-12-02', '07:00:00'), rows: [cancelled, { ...festival, notification_eligible: '0' }], eventId: cancelled.id });
@@ -179,7 +213,7 @@ try {
   await until(async () => !Object.hasOwn(await saved(retired.page), obsolete), 'Retired reminder was not pruned');
   assert(!(await sent(retired.page)).some(message => message.body?.includes('5-Spell') || message.title.includes('5-Spell')));
   await retired.context.close();
-  console.log('Mocked browser notifications passed: SRIVANI boundaries, future reminders, reload, cancellation, multi-day festival, and retired event.');
+  console.log('Mocked browser notifications passed: event timing, reminders, cancellation, English copy, and in-app history after display failure.');
 } finally {
   await browser.close();
   await new Promise(done => server.close(done));

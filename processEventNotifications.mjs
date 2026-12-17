@@ -1,465 +1,201 @@
-/**
- * ISOLATED SERVER-SIDE EVENT PUSH NOTIFICATION WORKER
- * Single-run process for scheduled event push dispatches.
- * Strictly scoped to eligible temples: 'tirumala-main' and 'tiruchanur'.
- */
-
-import { createEventWorkerClient } from "./eventWorkerSupabase.mjs";
-import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
-
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+import { createEventWorkerClient } from './eventWorkerSupabase.mjs';
+import { initWebPush, sendClaimedPush } from './pushDispatcher.mjs';
+import { getISTNowComponents, formatTime12Hr, getConfirmedStartTime } from './src/utils/indiaTime.js';
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
 import { isRetiredEvent } from './src/utils/retiredEvents.js';
+import { eventNotificationPath, getEventStartInstant } from './src/utils/eventNotifications.js';
+import { getNotificationEventTitle } from './src/utils/notificationCopy.js';
 
-export const ELIGIBLE_TEMPLES = ["tirumala-main"];
+export { getISTNowComponents };
+const MINUTE_MS = 60_000;
+const TEMPLE = 'tirumala-main';
+const SITE = 'https://thetirumalaverse.in';
 
-/**
- * Get current date & time breakdown in Asia/Kolkata (IST) timezone.
- */
-export function getISTNowComponents(overrideDate = null) {
-  const dateObj = overrideDate ? new Date(overrideDate) : new Date();
-  
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Kolkata",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
+function ineligibleReason(event) {
+  if (isRetiredEvent(event)) return 'retired_event';
+  if (event?.id === VAIKUNTHA_2026_FESTIVAL.id) return 'festival_time_unpublished';
+  if (event?.temple_id !== TEMPLE) return 'non_eligible_temple';
+  if (event.notification_eligible !== true) return 'notification_eligible_false';
+  if (event.is_cancelled === true) return 'event_cancelled';
+  return null;
+}
+
+export function evaluateEventNotificationDue(event, nowIST) {
+  const reason = ineligibleReason(event);
+  if (reason) return { isDue: false, reason };
+  const start = getEventStartInstant(event);
+  const remaining = start - nowIST.dateObj.getTime();
+  if (start == null || remaining > 30 * MINUTE_MS || remaining <= 15 * MINUTE_MS) {
+    return { isDue: false, reason: 'outside_upcoming_window' };
+  }
+  return {
+    isDue: true, notificationType: 'event_30min',
+    entityId: event.id + '_' + event.start_date, expiresAt: start - 15 * MINUTE_MS,
+    expectedStart: new Date(start).toISOString(),
+  };
+}
+
+function scheduledEnd(event) {
+  if (!event.end_time) return null;
+  const end = event.end_time.length === 5 ? event.end_time + ':00' : event.end_time;
+  const instant = Date.parse((event.end_date ?? event.start_date) + 'T' + end + '+05:30');
+  return Number.isFinite(instant) ? instant : null;
+}
+
+export function morningSchedule(events, nowIST) {
+  if (nowIST.totalMinutes < 420 || nowIST.totalMinutes >= 450) return [];
+  return events.filter(event => {
+    if (ineligibleReason(event) || event.start_date > nowIST.dateStr
+      || (event.end_date ?? event.start_date) < nowIST.dateStr) return false;
+    const end = scheduledEnd(event);
+    return end == null || end > nowIST.dateObj.getTime();
   });
+}
 
-  const parts = formatter.formatToParts(dateObj);
-  const map = {};
-  for (const p of parts) {
-    if (p.type !== "literal") map[p.type] = p.value;
-  }
-
-  const dateStr = `${map.year}-${map.month}-${map.day}`;
-  const timeStr = `${map.hour}:${map.minute}:${map.second}`;
-  
-  // Calculate total minutes past midnight in IST
-  const totalMinutes = parseInt(map.hour, 10) * 60 + parseInt(map.minute, 10);
-  
+export function buildEventNotificationPayload(event, siteOrigin = SITE) {
+  const title = getNotificationEventTitle(event);
+  const start = getConfirmedStartTime(event);
   return {
-    dateObj,
-    dateStr,
-    timeStr,
-    hour: parseInt(map.hour, 10),
-    minute: parseInt(map.minute, 10),
-    totalMinutes,
+    title: '🛕 Tirumala Event Reminder',
+    body: start ? '"' + title + '" begins soon at ' + formatTime12Hr(start) + ' IST.' : title,
+    icon: '/logo-64.png',
+    badge: '/logo-64.png',
+    url: new URL(eventNotificationPath(event.id, event.start_date), siteOrigin).href,
+    tag: 'event-upcoming-' + event.id + '-' + event.start_date,
+    type: 'event_reminder',
+    event: { id: event.id, date: event.start_date },
   };
 }
 
-/**
- * Parse time string (HH:MM:SS) into total minutes past midnight.
- */
-export function parseTimeToMinutes(timeStr) {
-  if (!timeStr || typeof timeStr !== "string") return null;
-  const parts = timeStr.trim().split(":");
-  if (parts.length < 2) return null;
-  const h = parseInt(parts[0], 10);
-  const m = parseInt(parts[1], 10);
-  if (isNaN(h) || isNaN(m)) return null;
-  return h * 60 + m;
+function morningEntry(event, day, now) {
+  const start = getEventStartInstant(event, day);
+  const name = getNotificationEventTitle(event);
+  if (start == null || start <= now) return name;
+  return name + ' (' + formatTime12Hr(event.start_time) + ' IST)';
 }
 
-/**
- * Evaluates whether an event notification is due for dispatch at given IST time.
- * Returns { isDue: boolean, notificationType: string, entityId: string, reason: string }
- */
-export function evaluateEventNotificationDue(event, nowISTObj, options = {}) {
-  if (isRetiredEvent(event)) {
-    return { isDue: false, reason: "retired_event" };
-  }
-
-  if (event?.id === VAIKUNTHA_2026_FESTIVAL.id) {
-    return { isDue: false, reason: "festival_time_unpublished" };
-  }
-
-  const timedGraceWindowMinutes = options.timedGraceWindowMinutes ?? 15;
-  const untimedGraceWindowMinutes = options.untimedGraceWindowMinutes ?? 30;
-  const untimedDispatchHour = options.untimedDispatchHour ?? 7; // 07:00 AM IST
-
-  // 1. Strict Temple Scope Boundary
-  if (!event || !ELIGIBLE_TEMPLES.includes(event.temple_id)) {
-    return { isDue: false, reason: "non_eligible_temple" };
-  }
-
-  // 2. Database Eligibility Flag Check
-  if (event.notification_eligible === false) {
-    return { isDue: false, reason: "notification_eligible_false" };
-  }
-
-  // 3. Cancellation Flag Check
-  if (event.is_cancelled === true) {
-    return { isDue: false, reason: "event_cancelled" };
-  }
-
-  const nowMinutes = nowISTObj.totalMinutes;
-
-  // 4. TYPE-A: TIMED EVENT (30-minute advance notification)
-  if (event.start_time) {
-    const eventStartMinutes = parseTimeToMinutes(event.start_time);
-    if (eventStartMinutes === null) {
-      return { isDue: false, reason: "unparseable_start_time" };
-    }
-
-    // Must occur on event.start_date
-    if (nowISTObj.dateStr !== event.start_date) {
-      return { isDue: false, reason: "date_mismatch" };
-    }
-
-    // Target dispatch time is 30 minutes before event start time
-    const targetDispatchMinutes = eventStartMinutes - 30;
-
-    // Window rule:
-    // - Must NOT send before targetDispatchMinutes.
-    // - Send if nowMinutes is between targetDispatchMinutes and (targetDispatchMinutes + timedGraceWindowMinutes).
-    // - Must NOT send once event has already started (nowMinutes >= eventStartMinutes).
-    if (
-      nowMinutes >= targetDispatchMinutes &&
-      nowMinutes <= targetDispatchMinutes + timedGraceWindowMinutes &&
-      nowMinutes < eventStartMinutes
-    ) {
-      return {
-        isDue: true,
-        notificationType: "event_30min",
-        entityId: `${event.id}_30min`,
-        reason: "timed_30min_due",
-      };
-    }
-
-    return { isDue: false, reason: "timed_outside_dispatch_window" };
-  }
-
-  // 5. TYPE-B: UNTIMED EVENT (Fixed 07:00 AM IST date-based notification)
-  const targetUntimedMinutes = untimedDispatchHour * 60; // 07:00 AM = 420 mins
-
-  // Must occur on event.start_date
-  if (nowISTObj.dateStr !== event.start_date) {
-    return { isDue: false, reason: "date_mismatch" };
-  }
-
-  if (
-    nowMinutes >= targetUntimedMinutes &&
-    nowMinutes <= targetUntimedMinutes + untimedGraceWindowMinutes
-  ) {
-    return {
-      isDue: true,
-      notificationType: "event_date",
-      entityId: `${event.id}_${event.start_date}`,
-      reason: "untimed_date_due",
-    };
-  }
-
-  return { isDue: false, reason: "untimed_outside_dispatch_window" };
+export function buildMorningNotificationPayload(events, nowIST, siteOrigin = SITE) {
+  const day = nowIST.dateStr;
+  const names = events.map(event => morningEntry(event, day, nowIST.dateObj.getTime()));
+  const summary = names.join('; ');
+  const preview = summary.length <= 1200 ? summary : summary.slice(0, 1100).replace(/;[^;]*$/, '');
+  const body = preview === summary ? summary : preview + '… See the calendar for all ' + names.length + ' events.';
+  return {
+    title: 'Today at Srivari Temple',
+    body,
+    icon: '/logo-64.png',
+    url: new URL(eventNotificationPath(events[0].id, day), siteOrigin).href,
+    type: 'event_morning',
+    tag: 'srivari-morning-' + day,
+    event: { id: events[0].id, date: day },
+  };
 }
 
-/**
- * Format 24-hour HH:MM:SS string to 12-hour AM/PM string for user notification body.
- */
-export function formatTime12Hr(timeStr) {
-  if (!timeStr) return "";
-  const parts = timeStr.split(":");
-  let h = parseInt(parts[0], 10);
-  const m = parts[1] || "00";
-  if (isNaN(h)) return timeStr;
-  const ampm = h >= 12 ? "PM" : "AM";
-  h = h % 12 || 12;
-  return `${h}:${m} ${ampm}`;
-}
-
-/**
- * Main Single-Run Event Notification Dispatch Process
- */
-export async function processEventNotifications(overrideNowDate = null) {
+/** @param {number | string | Date | null} overrideNowDate */
+export async function processEventNotifications(overrideNowDate = null, options = {}) {
   const nowIST = getISTNowComponents(overrideNowDate);
-  console.log(`\n============================================================`);
-  console.log(`[EVENT PUSH WORKER START] IST Date: ${nowIST.dateStr} | IST Time: ${nowIST.timeStr}`);
-  console.log(`============================================================`);
+  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!options.client && (!url || !key)) return { success: false, reason: 'missing_env_vars' };
 
-  const supabaseUrl = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL;
-  const supabaseServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!supabaseUrl || !supabaseServiceRoleKey) {
-    console.warn(
-      "[WORKER WARNING] Missing Supabase environment variables (VITE_SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY). Skipping live dispatch."
-    );
-    return { success: false, reason: "missing_env_vars" };
-  }
-
-  const supabase = createEventWorkerClient(supabaseUrl, supabaseServiceRoleKey);
-
-  // Query database strictly for active, eligible events of eligible temples on/near current date
-  const { data: events, error: fetchErr } = await supabase
-    .from("events")
-    .select("id, title, title_te, temple_id, start_date, start_time, notification_eligible, is_cancelled, vahanam")
-    .in("temple_id", ELIGIBLE_TEMPLES)
-    .eq("notification_eligible", true)
-    .eq("start_date", nowIST.dateStr);
-
-  if (fetchErr) {
-    console.error("[WORKER ERROR] Failed to fetch events from Supabase:", fetchErr.message || fetchErr);
-    return { success: false, error: fetchErr };
-  }
-
-  const totalEventsCount = events ? events.length : 0;
-  console.log(`[WORKER QUERY] Found ${totalEventsCount} eligible event(s) for ${nowIST.dateStr}.`);
-
-  if (!events || events.length === 0) {
-    console.log("[WORKER COMPLETED] No eligible events scheduled for today.");
-    return { success: true, dueEventsCount: 0, totalSent: 0 };
-  }
-
-  let dueEventsCount = 0;
-  let totalSent = 0;
-  let totalSkipped = 0;
-  let totalFailed = 0;
-
-  for (const ev of events) {
-    const evalResult = evaluateEventNotificationDue(ev, nowIST);
-    if (!evalResult.isDue) {
-      continue;
+  const client = options.client ?? createEventWorkerClient(url, key);
+  const ready = options.ready ?? initWebPush;
+  const send = options.send ?? sendClaimedPush;
+  const clock = options.clock ?? (() => overrideNowDate == null ? Date.now() : nowIST.dateObj.getTime());
+  const site = options.siteOrigin ?? SITE;
+  const tomorrow = getISTNowComponents(new Date(nowIST.dateObj.getTime() + 86_400_000)).dateStr;
+  const today = nowIST.dateStr;
+  const events = [];
+  // A scheduled scan includes the next day only for advance notices across midnight.
+  const eventBudget = options.eventBudget ?? 512;
+  for (let offset = 0; ; offset += 250) {
+    if (options.signal?.aborted) return { success: false, reason: 'deadline' };
+    const pageSize = Math.min(250, eventBudget + 1 - offset);
+    const query = client.from('events')
+      .select('id,title,temple_id,start_date,end_date,start_time,end_time,timing_source,notification_eligible,is_cancelled')
+      .eq('temple_id', TEMPLE).eq('notification_eligible', true)
+      .or('and(start_date.lte.' + today + ',or(end_date.gte.' + today + ',start_date.eq.' + today + ')),start_date.eq.' + tomorrow)
+      .order('id').range(offset, offset + pageSize - 1);
+    if (options.eventPrefix) query.like('id', options.eventPrefix + '%');
+    const { data, error } = await query;
+    if (error) {
+      console.error('Could not read Srivari events.');
+      return { success: false };
     }
+    events.push(...data);
+    if (events.length > eventBudget) return { success: false, reason: 'event_scan_budget' };
+    if (data.length < pageSize) break;
+  }
 
-    dueEventsCount++;
-
-    const isTirumala = ev.temple_id === "tirumala-main";
-    const templeNameEn = isTirumala ? "Tirumala Temple" : "Sri Padmavathi Ammavari Temple, Tiruchanur";
-
-    const titleEn = isTirumala ? "🛕 Tirumala Event Reminder" : "🌺 Tiruchanur Event Reminder";
-    const titleTe = isTirumala ? "తిరుమల శ్రీవారి ఉత్సవ సమాచారం" : "తిరుచానూరు అమ్మవారి ఉత్సవ సమాచారం";
-
-    let bodyEn = "";
-    if (ev.start_time) {
-      const formattedTime = formatTime12Hr(ev.start_time);
-      bodyEn = `"${ev.title}" begins in 30 minutes at ${formattedTime}.`;
-    } else {
-      bodyEn = `Today's event at ${templeNameEn}: "${ev.title}".`;
-    }
-
-    const payload = {
-      title: ev.title_te ? `${titleEn} | ${titleTe}` : titleEn,
-      body: bodyEn,
-      icon: "/logo-64.png",
-      badge: "/logo-64.png",
-      url: "https://thetirumalaverse.in/",
-      tag: `event-${ev.id}`,
-      type: "event_reminder",
-    };
-
-    console.log(
-      `[DISPATCHING] Event ${ev.id} (${ev.temple_id}): "${ev.title}" | Type: ${evalResult.notificationType} | Key: ${evalResult.entityId}`
-    );
-
-    const dispatchRes = await dispatchWebPushNotification({
-      supabase,
-      notificationType: evalResult.notificationType,
-      entityId: evalResult.entityId,
-      payload,
-      targetTempleId: ev.temple_id,
+  const due = [];
+  const morning = morningSchedule(events, nowIST);
+  if (morning.length) {
+    due.push({
+      notificationType: 'event_morning', entityId: today,
+      expiresAt: Date.parse(today + 'T07:30:00+05:30'),
+      payload: buildMorningNotificationPayload(morning, nowIST, site),
     });
+  }
+  for (const event of events) {
+    const result = evaluateEventNotificationDue(event, nowIST);
+    if (result.isDue) due.push({ ...result, eventId: event.id, payload: buildEventNotificationPayload(event, site) });
+  }
+  const totals = { dueEventsCount: due.length, accepted: 0, expired: 0, failed: 0, unknown: 0, retryable: 0, errors: 0 };
+  if (!due.length) return { success: true, ...totals };
+  if (!await ready()) return { success: false, reason: 'vapid_unconfigured', ...totals };
 
-    if (dispatchRes.success) {
-      totalSent += dispatchRes.sentCount || 0;
-      totalSkipped += dispatchRes.skippedCount || 0;
-      totalFailed += dispatchRes.failedCount || 0;
+  // Recipients with a recorded claim are skipped. Each tick advances by a bounded batch per due alert.
+  const list = options.listRecipients ?? (params => client.rpc('list_srivari_push_recipients', params));
+  const claim = options.claim ?? (params => client.rpc('claim_srivari_push', params));
+  let remaining = options.recipientBudget ?? 128;
+  let deferredJobs = 0;
+  for (const job of due) {
+    if (options.signal?.aborted) break;
+    if (clock() >= job.expiresAt) continue;
+    if (remaining <= 0) { deferredJobs++; continue; }
+    const limit = Math.min(options.limit ?? 128, remaining);
+    const args = { p_type: job.notificationType, p_entity: job.entityId };
+    const { data: listed, error } = await list({ ...args, p_limit: limit });
+    if (error) { totals.errors++; continue; }
+    const recipients = listed.slice(0, limit);
+    remaining -= recipients.length;
+    if (recipients.length === limit) deferredJobs++;
+    for (let offset = 0; offset < recipients.length; offset += 8) {
+      if (clock() >= job.expiresAt || options.signal?.aborted) break;
+      const results = await Promise.allSettled(recipients.slice(offset, offset + 8).map(async sub => {
+        const { data: claimed, error: claimError } = await claim({
+          ...args, p_subscription: sub.id, p_event_id: job.eventId ?? null, p_start: job.expectedStart ?? null,
+        });
+        if (claimError) throw new Error('Srivari dispatch claim failed.');
+        if (!claimed) return;
+        const ttl = Math.floor((job.expiresAt - clock()) / 1000);
+        if (ttl <= 0) return 'expired';
+        return send(client, sub, job.payload, ttl);
+      }));
+      for (const result of results) {
+        if (result.status === 'rejected') totals.errors++;
+        else if (Object.hasOwn(totals, result.value)) totals[result.value]++;
+      }
     }
   }
-
-  console.log(`============================================================`);
-  console.log(
-    `[EVENT PUSH WORKER COMPLETED] Due Events: ${dueEventsCount}, Sent: ${totalSent}, Skipped: ${totalSkipped}, Failed: ${totalFailed}`
-  );
-  console.log(`============================================================\n`);
-
-  return {
-    success: true,
-    totalEventsCount,
-    dueEventsCount,
-    totalSent,
-    totalSkipped,
-    totalFailed,
-  };
+  const earliestCutoffSeconds = Math.max(0, Math.floor((Math.min(...due.map(job => job.expiresAt)) - clock()) / 1000));
+  const cutoffWarning = earliestCutoffSeconds <= 120
+    && (deferredJobs > 0 || totals.errors > 0 || Boolean(options.signal?.aborted));
+  return { success: totals.errors === 0 && !options.signal?.aborted, ...totals, deferredJobs,
+    earliestCutoffSeconds, cutoffWarning,
+    ...(options.signal?.aborted ? { reason: 'deadline' } : {}) };
 }
 
-// Execute self-test suite if called with --test argument
-if (process.argv.includes("--test")) {
-  runSelfTestSuite();
-} else if (import.meta.url === `file://${process.argv[1]}`) {
-  processEventNotifications();
-}
-
-/**
- * Deterministic Test Suite verifying items A through K from Task 18
- */
-export function runSelfTestSuite() {
-  console.log("\n============================================================");
-  console.log("RUNNING PHASE 4 EVENT WORKER DETERMINISTIC TEST SUITE");
-  console.log("============================================================\n");
-
-  let passed = 0;
-  let failed = 0;
-
-  function assert(condition, testName) {
-    if (condition) {
-      console.log(`[PASS] ${testName}`);
-      passed++;
-    } else {
-      console.error(`[FAIL] ${testName}`);
-      failed++;
-    }
-  }
-
-  const dateStr = "2026-09-19";
-
-  // A. Timed Event 6:30 PM (18:30:00), Target 6:00 PM (18:00:00)
-  const garudaEvent = {
-    id: "ttd-2026-09-19-garuda-vahanam",
-    temple_id: "tirumala-main",
-    start_date: dateStr,
-    start_time: "18:30:00",
-    notification_eligible: true,
-    is_cancelled: false,
-  };
-
-  assert(
-    !evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T17:55:00+05:30`)).isDue,
-    "A1: 5:55 PM IST -> NOT DUE (before 30-min target 6:00 PM)"
-  );
-
-  assert(
-    evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T18:00:00+05:30`)).isDue,
-    "A2: 6:00 PM IST -> DUE (exact 30-min target)"
-  );
-
-  assert(
-    evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T18:05:00+05:30`)).isDue,
-    "A3: 6:05 PM IST -> DUE (within 15-min grace window)"
-  );
-
-  assert(
-    !evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T18:20:00+05:30`)).isDue,
-    "A4: 6:20 PM IST -> NOT DUE (after 15-min grace window)"
-  );
-
-  assert(
-    !evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T18:35:00+05:30`)).isDue,
-    "A5: 6:35 PM IST -> NOT DUE (after event has started)"
-  );
-
-  // B. Type-A Timed Event 4:00 PM (16:00:00), Target 3:30 PM (15:30:00)
-  const swarnaEvent = {
-    id: "ttd-2026-09-20-swarna-ratham",
-    temple_id: "tirumala-main",
-    start_date: "2026-09-20",
-    start_time: "16:00:00",
-    notification_eligible: true,
-    is_cancelled: false,
-  };
-
-  assert(
-    evaluateEventNotificationDue(swarnaEvent, getISTNowComponents("2026-09-20T15:30:00+05:30")).isDue,
-    "B1 (Type-A Timed 4:00 PM Event): 3:30 PM IST -> DUE (exact 30-min target)"
-  );
-
-  assert(
-    !evaluateEventNotificationDue(swarnaEvent, getISTNowComponents("2026-09-20T15:20:00+05:30")).isDue,
-    "B2 (Type-A Timed 4:00 PM Event): 3:20 PM IST -> NOT DUE (before 30-min target)"
-  );
-
-  // C. Untimed Event on Sep 25
-  const untimedEvent = {
-    id: "ttd-2026-09-25-anantha-padmanabha-vratham",
-    temple_id: "tirumala-main",
-    start_date: "2026-09-25",
-    start_time: null,
-    notification_eligible: true,
-    is_cancelled: false,
-  };
-
-  assert(
-    evaluateEventNotificationDue(untimedEvent, getISTNowComponents("2026-09-25T07:00:00+05:30")).isDue,
-    "C1: 07:00 AM IST -> DUE for untimed event on start_date"
-  );
-
-  assert(
-    evaluateEventNotificationDue(untimedEvent, getISTNowComponents("2026-09-25T07:05:00+05:30")).isDue,
-    "C2: 07:05 AM IST -> DUE (within 30-min untimed grace window)"
-  );
-
-  assert(
-    !evaluateEventNotificationDue(untimedEvent, getISTNowComponents("2026-09-25T14:00:00+05:30")).isDue,
-    "C3: 02:00 PM IST -> NOT DUE (late afternoon outside grace window)"
-  );
-
-  // D. Cancelled Event
-  const cancelledEvent = { ...garudaEvent, is_cancelled: true };
-  assert(
-    !evaluateEventNotificationDue(cancelledEvent, getISTNowComponents(`${dateStr}T18:00:00+05:30`)).isDue,
-    "D: Cancelled event (is_cancelled = true) -> NEVER DUE"
-  );
-
-  // E. Notification Eligible = false
-  const nonEligibleEvent = { ...garudaEvent, notification_eligible: false };
-  assert(
-    !evaluateEventNotificationDue(nonEligibleEvent, getISTNowComponents(`${dateStr}T18:00:00+05:30`)).isDue,
-    "E: Summary event (notification_eligible = false) -> NEVER DUE"
-  );
-
-  // F. Govindaraja Non-Eligible Temple
-  const govindarajaEvent = { ...garudaEvent, temple_id: "govindaraja" };
-  assert(
-    !evaluateEventNotificationDue(govindarajaEvent, getISTNowComponents(`${dateStr}T18:00:00+05:30`)).isDue,
-    "F: Non-eligible temple (govindaraja) -> NEVER DUE"
-  );
-
-  // G, H, I. Subscriber Temple Filtering Logic
-  const subTirumalaOnly = { id: "sub-1", subscribed_temples: ["tirumala-main"] };
-  const subTiruchanurOnly = { id: "sub-2", subscribed_temples: ["tiruchanur"] };
-  const subBoth = { id: "sub-3", subscribed_temples: ["tirumala-main", "tiruchanur"] };
-
-  const tirumalaEv = { temple_id: "tirumala-main" };
-  const tiruchanurEv = { temple_id: "tiruchanur" };
-
-  assert(
-    subTirumalaOnly.subscribed_temples.includes(tirumalaEv.temple_id) &&
-      !subTirumalaOnly.subscribed_temples.includes(tiruchanurEv.temple_id),
-    "G: Subscriber Tirumala-only receives Tirumala events and skips Tiruchanur events"
-  );
-
-  assert(
-    subTiruchanurOnly.subscribed_temples.includes(tiruchanurEv.temple_id) &&
-      !subTiruchanurOnly.subscribed_temples.includes(tirumalaEv.temple_id),
-    "H: Subscriber Tiruchanur-only receives Tiruchanur events and skips Tirumala events"
-  );
-
-  assert(
-    subBoth.subscribed_temples.includes(tirumalaEv.temple_id) &&
-      subBoth.subscribed_temples.includes(tiruchanurEv.temple_id),
-    "I: Subscriber both receives events for both temples"
-  );
-
-  // J. Deduplication Identity Keys
-  const res1 = evaluateEventNotificationDue(garudaEvent, getISTNowComponents(`${dateStr}T18:00:00+05:30`));
-  const res2 = evaluateEventNotificationDue(untimedEvent, getISTNowComponents("2026-09-25T07:00:00+05:30"));
-
-  assert(
-    res1.notificationType === "event_30min" && res1.entityId === "ttd-2026-09-19-garuda-vahanam_30min",
-    "J1: Timed event deduplication key = event_30min : ${event.id}_30min"
-  );
-
-  assert(
-    res2.notificationType === "event_date" && res2.entityId === "ttd-2026-09-25-anantha-padmanabha-vratham_2026-09-25",
-    "J2: Untimed event deduplication key = event_date : ${event.id}_${start_date}"
-  );
-
-  console.log("\n============================================================");
-  console.log(`TEST SUITE RESULTS: ${passed} PASSED, ${failed} FAILED`);
-  console.log("============================================================\n");
-
-  if (failed > 0) {
-    process.exit(1);
+if (!globalThis.Deno && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  if (process.argv.includes('--test')) {
+    import(new URL('./tests/release12Timing.test.mjs', import.meta.url).href).catch(() => {
+      console.error('Srivari worker self-tests could not run.');
+      process.exitCode = 1;
+    });
+  } else {
+    console.error('Release 1.2 Srivari delivery requires the notification dispatcher.');
+    process.exitCode = 1;
   }
 }

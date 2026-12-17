@@ -67,12 +67,8 @@ export function mergeEvents(
       return {
         ...stored,
 
-        // Canonical notification fields from initialEvents
-        // are ALWAYS authoritative.
-        startTime:
-          event.startTime !== undefined
-            ? event.startTime
-            : null,
+        // Preserve an explicit local edit through reload while cloud synchronization is unavailable.
+        startTime: ['admin', 'unknown'].includes(stored.timingSource) ? stored.startTime : event.startTime ?? null,
 
         notificationEligible: normalizeEventFlag(event.notificationEligible ?? event.notification_eligible, true)
           && normalizeEventFlag(stored.notificationEligible ?? stored.notification_eligible, true),

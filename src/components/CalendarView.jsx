@@ -24,7 +24,8 @@ export default function CalendarView({
   onEditEvent,
   onDeleteEvent,
   onOpenAddEvent,
-  onNavigate
+  onNavigate,
+  focusDate
 }) {
   const currentIST = useCurrentIST();
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'schedule' | 'cards'
@@ -36,6 +37,12 @@ export default function CalendarView({
       return '';
     }
   });
+
+  useEffect(() => {
+    if (!focusDate) return;
+    setViewMode('grid');
+    setSearchQuery(new URLSearchParams(window.location.search).get('search') || '');
+  }, [focusDate]);
 
   const handleSearchChange = (newQuery) => {
     setSearchQuery(newQuery);
@@ -312,6 +319,7 @@ export default function CalendarView({
           lang={lang}
           onSelectEvent={onSelectEvent}
           selectedTemple={selectedTemple}
+          focusDate={focusDate}
         />
       ) : viewMode === 'schedule' ? (
         <CalendarScheduleView
@@ -536,7 +544,7 @@ export default function CalendarView({
                           </button>
 
                           {/* REMIND ME */}
-                          <RemindMeButton event={evt} lang={lang} />
+                          <RemindMeButton event={evt} />
                         </div>
                       </div>
                     </div>

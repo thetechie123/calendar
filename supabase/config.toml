@@ -412,3 +412,11 @@ enabled = true
 # declarative_schema_path = "./schemas"
 # JSON string passed through to pg-delta SQL formatting.
 # format_options = "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":80,\"commaStyle\":\"trailing\"}"
+
+[functions.notification-dispatcher]
+verify_jwt = false
+import_map = "./functions/notification-dispatcher/deno.json"
+
+[functions.notification-dispatcher-staging]
+verify_jwt = false
+import_map = "./functions/notification-dispatcher-staging/deno.json"

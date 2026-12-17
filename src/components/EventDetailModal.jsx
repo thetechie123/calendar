@@ -2,7 +2,7 @@ import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { TTD_BOOKING_PORTAL, VAIKUNTHA_2026_BOOKING_IDS, VAIKUNTHA_2026_FESTIVAL, VAIKUNTHA_2026_SOURCE } from '../data/vaikunthaDarshan2026';
 import { TEMPLES } from '../data/templeEvents';
 import { getEventStatus, openGoogleCalendar, openAppleCalendar, shareToPlatform, normalizeEventImages } from '../utils/eventStatus';
-import { formatEventTiming } from '../utils/indiaTime';
+import { formatEventTiming, getConfirmedStartTime } from '../utils/indiaTime';
 import { X, Calendar, Clock, Edit } from 'lucide-react';
 import EventGalleryCarousel from './event/EventGalleryCarousel';
 import EventShareDropdown from './event/EventShareDropdown';
@@ -166,7 +166,7 @@ export default function EventDetailModal({
 
                 <div className="flex items-center gap-1.5 text-amber-400">
                   <Clock className="w-4 h-4 text-[#FF5722]" />
-                  <span>{formatEventTiming(event, lang)}{event.id !== VAIKUNTHA_2026_FESTIVAL.id && ' (IST)'}</span>
+                  <span>{formatEventTiming(event, lang)}{event.id !== VAIKUNTHA_2026_FESTIVAL.id && (getConfirmedStartTime(event) || event.endTime) && ' (IST)'}</span>
                 </div>
               </div>
             </div>
@@ -211,7 +211,7 @@ export default function EventDetailModal({
             <div className="pt-4 border-t border-white/10 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 {/* REMIND ME BUTTON */}
-                <RemindMeButton event={event} lang={lang} />
+                <RemindMeButton event={event} />
 
                 {/* GOOGLE CALENDAR BUTTON */}
                 <button

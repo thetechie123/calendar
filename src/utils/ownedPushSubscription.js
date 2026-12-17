@@ -21,8 +21,31 @@ async function retireLocal(manager, subscription, owners) {
   await owners.forget(subscription.endpoint);
 }
 
+async function disableOwnedEndpoint(client, endpoint, owner) {
+  const state = await lookup(client, endpoint, owner);
+  if (!state?.active) return;
+  const disabled = await call(client, "change_owned_push_subscription", {
+    p_endpoint: endpoint,
+    p_owner_token: owner,
+    p_expected_revision: state.revision,
+    p_subscribed_temples: null,
+  });
+  if (!disabled) throw new Error("Notification preferences changed elsewhere. Try again.");
+}
+
+async function retireReplacedEndpoints(client, owners, currentEndpoint) {
+  for (const endpoint of await (owners.list?.() ?? [])) {
+    if (endpoint === currentEndpoint) continue;
+    const owner = await owners.get(endpoint);
+    if (!owner) continue;
+    await disableOwnedEndpoint(client, endpoint, owner);
+    await owners.forget(endpoint);
+  }
+}
+
 export async function savePushSubscription({ client, manager, owners, applicationServerKey, temples }) {
   let subscription = await manager.getSubscription();
+  await retireReplacedEndpoints(client, owners, subscription?.endpoint);
   let owner = subscription && await owners.get(subscription.endpoint);
   let state = owner && await lookup(client, subscription.endpoint, owner);
 
@@ -74,20 +97,10 @@ export async function savePushSubscription({ client, manager, owners, applicatio
 
 export async function disablePushSubscription({ client, manager, owners }) {
   const subscription = await manager.getSubscription();
+  await retireReplacedEndpoints(client, owners, subscription?.endpoint);
   if (!subscription) return;
   const owner = await owners.get(subscription.endpoint);
-  if (owner) {
-    const state = await lookup(client, subscription.endpoint, owner);
-    if (state?.active) {
-      const disabled = await call(client, "change_owned_push_subscription", {
-        p_endpoint: subscription.endpoint,
-        p_owner_token: owner,
-        p_expected_revision: state.revision,
-        p_subscribed_temples: null,
-      });
-      if (!disabled) throw new Error("Notification preferences changed elsewhere. Try again.");
-    }
-  }
+  if (owner) await disableOwnedEndpoint(client, subscription.endpoint, owner);
   // A legacy browser can revoke delivery through its push provider, but cannot write its legacy row.
   await retireLocal(manager, subscription, owners);
 }

@@ -10,10 +10,10 @@ export const STORAGE_KEYS = Object.freeze({
   ADMIN_SESSION: "tirumala_admin_session",
 
   NOTIFICATIONS: "tirumala_notifications_enabled",
+  NOTIFICATION_PERMISSION_ATTEMPTED: "tirumala_notification_permission_attempted",
 
   TTD_LIVE_URL: "tirumala_ttd_live_url",
 
-  // NEW
-  CLOUD_CONFIG: "tirumala_cloud_config",
+  LEGACY_CLOUD_CONFIG: "tirumala_cloud_config",
   CLOUD_LAST_SYNC: "tirumala_cloud_last_sync",
 });

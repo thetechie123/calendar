@@ -126,7 +126,7 @@ export default function ScheduleEventActions({
       </div>
 
       {/* REMIND ME */}
-      <RemindMeButton event={evt} lang={lang} compact />
+      <RemindMeButton event={evt} compact />
 
       {/* DETAILS */}
       <span className="p-1.5 rounded-lg bg-[#141923] text-[#FFD700] group-hover:bg-[#FFD700] group-hover:text-black transition-colors">
