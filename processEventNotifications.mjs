@@ -4,7 +4,7 @@
  * Strictly scoped to eligible temples: 'tirumala-main' and 'tiruchanur'.
  */
 
-import { createClient } from "@supabase/supabase-js";
+import { createEventWorkerClient } from "./eventWorkerSupabase.mjs";
 import { dispatchWebPushNotification } from "./pushDispatcher.mjs";
 
 import { VAIKUNTHA_2026_FESTIVAL } from './src/data/vaikunthaDarshan2026.js';
@@ -189,7 +189,7 @@ export async function processEventNotifications(overrideNowDate = null) {
     return { success: false, reason: "missing_env_vars" };
   }
 
-  const supabase = createClient(supabaseUrl, supabaseServiceRoleKey);
+  const supabase = createEventWorkerClient(supabaseUrl, supabaseServiceRoleKey);
 
   // Query database strictly for active, eligible events of eligible temples on/near current date
   const { data: events, error: fetchErr } = await supabase
