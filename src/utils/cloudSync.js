@@ -8,19 +8,10 @@ import { STORAGE_KEYS } from "../config/storageKeys";
 
 const getSupabase = () => import("./supabaseClient").then(m => m.supabase);
 
-const STORAGE_KEY_CONFIG = STORAGE_KEYS.CLOUD_CONFIG;
 const STORAGE_KEY_LAST_SYNC = STORAGE_KEYS.CLOUD_LAST_SYNC;
 
 export function getCloudConfig() {
   return CLOUD_CONFIG;
-}
-
-export function saveCloudConfig(config) {
-  try {
-    localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(config));
-  } catch (e) {
-    console.error('Error saving cloud config:', e);
-  }
 }
 
 export function getLastSyncTime() {

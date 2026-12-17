@@ -1,7 +1,15 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
+import { STORAGE_KEYS } from './config/storageKeys';
 import './index.css';
+
+try {
+  // The former Cloud Sync form could save privileged credentials in this entry.
+  localStorage.removeItem(STORAGE_KEYS.LEGACY_CLOUD_CONFIG);
+} catch {
+  // Continue when browser storage is unavailable.
+}
 
 class ErrorBoundary extends React.Component {
   constructor(props) {

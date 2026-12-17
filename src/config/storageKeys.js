@@ -14,7 +14,6 @@ export const STORAGE_KEYS = Object.freeze({
 
   TTD_LIVE_URL: "tirumala_ttd_live_url",
 
-  // NEW
-  CLOUD_CONFIG: "tirumala_cloud_config",
+  LEGACY_CLOUD_CONFIG: "tirumala_cloud_config",
   CLOUD_LAST_SYNC: "tirumala_cloud_last_sync",
 });

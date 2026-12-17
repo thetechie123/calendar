@@ -32,6 +32,7 @@ let timingFixture = {
   start_time: '13:00:00', end_time: '20:00:00', timing_source: 'admin',
 };
 const eventWrites = [];
+let manualSyncRequests = 0;
 let issuance = 0;
 let lifetime = 3600;
 const tokens = (aal, seconds = lifetime) => {
@@ -79,6 +80,17 @@ try {
   const context = await browser.newContext({ serviceWorkers: "block", viewport: {width: 1300, height: 900} });
   const theme = process.env.MFA_TEST_THEME === "dark" ? "dark" : "light";
   await context.addInitScript(theme => {
+    const legacyKey = "tirumala_cloud_config";
+    localStorage.setItem(legacyKey, JSON.stringify({ apiKey: "synthetic-obsolete-key" }));
+    localStorage.setItem("tirumala_cloud_last_sync", "2026-01-01T00:00:00.000Z");
+    const getItem = Storage.prototype.getItem;
+    Storage.prototype.getItem = function (key) {
+      if (key === legacyKey) {
+        window.legacyCloudConfigRead = true;
+        return null;
+      }
+      return getItem.call(this, key);
+    };
     localStorage.setItem("tirumala_theme_mode_v2", JSON.stringify(theme));
     localStorage.setItem("tirumala_feedback_submissions", JSON.stringify([{
       id: "synthetic-feedback", refNumber: "FIXTURE-1", title: "Private fixture feedback",
@@ -106,7 +118,17 @@ try {
       case "/auth/v1/user": json = fakeUser; break;
       case "/rest/v1/events":
         if (req.method() === 'POST') {
-          const [row] = req.postDataJSON();
+          const rows = req.postDataJSON();
+          if (rows.length > 1) {
+            const token = (req.headers().authorization || '').split(' ')[1];
+            const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString());
+            assert.equal(claims.aal, 'aal2');
+            assert.ok(rows.some(row => row.id === timingFixture.id));
+            manualSyncRequests++;
+            json = rows;
+            break;
+          }
+          const [row] = rows;
           eventWrites.push(row);
           assert.equal(row.id, timingFixture.id);
           timingFixture = { ...timingFixture, ...row };
@@ -216,6 +238,12 @@ try {
   }
 
   await page.goto(base);
+  assert.deepEqual(await page.evaluate(() => ({
+    removed: !Object.keys(localStorage).includes("tirumala_cloud_config"),
+    read: window.legacyCloudConfigRead === true,
+    lastSync: localStorage.getItem("tirumala_cloud_last_sync"),
+  })), { removed: true, read: false, lastSync: "2026-01-01T00:00:00.000Z" });
+  console.log("PASS startup deletes only the obsolete Cloud Sync entry without reading it.");
   await passwordLogin();
   assert.equal(await page.locator("body").evaluate(body => body.classList.contains("light-theme")), theme === "light");
   await assertReadable(authenticator);
@@ -257,6 +285,15 @@ try {
   await page.getByRole("button", { name: "Manage authenticators" }).waitFor();
   assert.equal(challengeCount, 3);
   assert.deepEqual(fakeUser.factors.map(factor => factor.friendly_name), ["Primary authenticator", "Spare authenticator"]);
+
+  await page.getByRole("button", { name: "Cloud Sync", exact: true }).last().click();
+  await page.getByRole("heading", { name: "Cloud Database Sync Manager" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: /Copy Supabase SQL Setup Script/ }).count(), 0);
+  assert.equal(await page.getByText(/API Key.*service key/).count(), 0);
+  await page.getByRole("button", { name: "Sync Now", exact: true }).click();
+  await page.getByText(/Events Synchronized to Supabase Cloud Successfully/).waitFor();
+  assert.equal(manualSyncRequests, 1);
+  console.log("PASS configured Cloud Sync uses an authenticated AAL2 session.");
 
   await alerts.click();
   const publisher = page.locator("section").filter({ has: page.getByRole("heading", { name: "Publish a public announcement" }) });
