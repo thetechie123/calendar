@@ -167,19 +167,19 @@ export const ROUTE_SEO_METADATA = {
   },
   '/festivals/brahmotsavam': {
     title:
-      'Tirumala Navarathri Brahmotsavam 2026 Schedule, 18 Vahana Sevas & Dates | The Tirumala Verse',
+      'Srivari Navarathri Brahmotsavams at Tirumala | History & Significance | The Tirumala Verse',
     description:
-      'Complete guide to Tirumala Srivari Navarathri Brahmotsavams 2026 (Oct 11–21) & 2027 dates. Official 9-day morning & evening timetable, 18 Vahana Sevas, 17 Harathi points, Swarna Ratham, and temple history.',
+      'Explore the spiritual significance, history, and Vaikhanasa Agama traditions of Srivari Navarathri Brahmotsavams at Tirumala, including dual Brahmotsavams and sacred rituals.',
     canonical: `${SITE_ORIGIN}/festivals/brahmotsavam`,
     ogTitle:
-      'Tirumala Navarathri Brahmotsavam 2026 Schedule, 18 Vahana Sevas & Dates | The Tirumala Verse',
+      'Srivari Navarathri Brahmotsavams at Tirumala | History & Significance | The Tirumala Verse',
     ogDescription:
-      'Complete guide to Tirumala Srivari Navarathri Brahmotsavams 2026 (Oct 11–21) & 2027 dates. Official 9-day morning & evening timetable, 18 Vahana Sevas, 17 Harathi points, Swarna Ratham, and temple history.',
+      'Explore the spiritual significance, history, and Vaikhanasa Agama traditions of Srivari Navarathri Brahmotsavams at Tirumala, including dual Brahmotsavams and sacred rituals.',
     ogUrl: `${SITE_ORIGIN}/festivals/brahmotsavam`,
     twitterTitle:
-      'Tirumala Navarathri Brahmotsavam 2026 Schedule, 18 Vahana Sevas & Dates | The Tirumala Verse',
+      'Srivari Navarathri Brahmotsavams at Tirumala | History & Significance | The Tirumala Verse',
     twitterDescription:
-      'Complete guide to Tirumala Srivari Navarathri Brahmotsavams 2026 (Oct 11–21) & 2027 dates. Official 9-day morning & evening timetable, 18 Vahana Sevas, 17 Harathi points, Swarna Ratham, and temple history.',
+      'Explore the spiritual significance, history, and Vaikhanasa Agama traditions of Srivari Navarathri Brahmotsavams at Tirumala, including dual Brahmotsavams and sacred rituals.',
   },
 };
 
