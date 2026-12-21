@@ -1086,8 +1086,8 @@ export const PANCHANGAM_EVENTS_2026_2027 = [
   {
     id: "ttd-2026-12-09-tirumala-adhyayanotsavam-begins",
     templeId: "tirumala-main",
-    title: "Tirumala Srivari Adhyayanotsavam Begins",
-    titleTe: "తిరుమల శ్రీవారి సన్నిధిని అధ్యయనోత్సవ ప్రారంభం",
+    title: "Tirumala Srivari Adhyayanotsavam",
+    titleTe: "తిరుమల శ్రీవారి అధ్యయనోత్సవం",
     startDate: "2026-12-09",
     endDate: "2027-01-02",
     category: "special-puja",
@@ -1096,7 +1096,7 @@ export const PANCHANGAM_EVENTS_2026_2027 = [
     crowdLevel: "High",
     crowdBadge: "25-Day Utsavam",
     description: "The magnificent 25-day sacred recitation of 4,000 Divya Prabandha hymns (Pagalpattu and Rapattu) by Sri Vaishnava Jiyars and scholars before Lord Venkateswara.",
-    descriptionTe: "తిరుమల శ్రీవారి సన్నిధిలో శ్రీ వైష్ణవ దివ్యప్రబంధ 4000 పాశురాల పారాయణంతో కూడిన 25 రోజుల అధ్యయనోత్సవ మహోత్సవాల ప్రారంభం."
+    descriptionTe: "తిరుమల శ్రీవారి సన్నిధిలో శ్రీ వైష్ణవ దివ్యప్రబంధ 4000 పాశురాల పారాయణంతో కూడిన 25 రోజుల అధ్యయనోత్సవ మహోత్సవం."
   },
   {
     id: "ttd-2026-12-10-tiruchanur-gaja-vahanam",

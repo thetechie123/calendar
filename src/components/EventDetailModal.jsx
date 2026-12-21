@@ -178,14 +178,14 @@ export default function EventDetailModal({
               </p>
             </div>
 
-            {VAIKUNTHA_2026_BOOKING_IDS.has(event.id) && (
+            {(VAIKUNTHA_2026_BOOKING_IDS.has(event.id) || event.category === 'quota-release') && (
               <div className="flex flex-wrap gap-x-4 gap-y-2 text-sm font-semibold">
                 <a href={TTD_BOOKING_PORTAL} target="_blank" rel="noreferrer" className="text-[#FFD700] [.light-theme_&]:text-amber-900 underline">
                   {lang === 'te' ? 'టీటీడీ అధికారిక బుకింగ్ పోర్టల్' : 'Official TTD booking portal'}
                 </a>
-                <a href={VAIKUNTHA_2026_SOURCE} target="_blank" rel="noreferrer" className="text-[#FFD700] [.light-theme_&]:text-amber-900 underline">
+                {VAIKUNTHA_2026_BOOKING_IDS.has(event.id) && <a href={VAIKUNTHA_2026_SOURCE} target="_blank" rel="noreferrer" className="text-[#FFD700] [.light-theme_&]:text-amber-900 underline">
                   {lang === 'te' ? 'టీటీడీ ప్రకటన · నవంబర్ 27, 2026' : 'TTD announcement · November 27, 2026'}
-                </a>
+                </a>}
               </div>
             )}
 

@@ -27,6 +27,45 @@ export function getIndiaDateTimeLocalValue(date = new Date()) {
   return `${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;
 }
 
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
+/** Convert a datetime-local input that represents IST to an ISO timestamp. */
+export function indiaDateTimeLocalToISOString(value) {
+  if (typeof value !== "string") return null;
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!match) return null;
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = match[6] ? Number(match[6]) : 0;
+
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour < 0 || hour > 23 ||
+    minute < 0 || minute > 59 ||
+    second < 0 || second > 59
+  ) {
+    return null;
+  }
+
+  const check = new Date(0);
+  check.setUTCFullYear(year, month - 1, day);
+  check.setUTCHours(hour, minute, second, 0);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month - 1 ||
+    check.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  return new Date(check.getTime() - IST_OFFSET_MS).toISOString();
+}
+
 export function isIndiaWednesday(date = new Date()) {
   const dateStr = getIndiaDateString(date);
   const [year, month, day] = dateStr.split("-").map(Number);

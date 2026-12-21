@@ -1033,7 +1033,7 @@ export default function GarudaVahanamPage({
           <p className={`text-sm max-w-lg mx-auto leading-relaxed mb-8 ${t.textMuted}`}>
             {isTe
               ? `అన్ని ఆలయాల ${topic.searchQuery} సేవలను తేదీల వారీగా శోధించండి, రోజువారీ సమయాలు మరియు నిత్య సేవల వివరాలను పరిశీలించండి.`
-              : `Explore scheduled timings across all temples, download PDF panchangams, and add Garuda Seva reminders directly to your personal calendar.`}
+              : `Explore scheduled timings across all temples and add Garuda Seva reminders directly to your personal calendar.`}
           </p>
 
           <a

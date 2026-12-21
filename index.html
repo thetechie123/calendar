@@ -42,6 +42,8 @@
           var theme = saved ? JSON.parse(saved) : 'light';
           if (theme === 'light') {
             document.documentElement.classList.add('light-theme');
+          } else {
+            document.documentElement.classList.add('dark');
           }
         } catch (e) {}
       })();
