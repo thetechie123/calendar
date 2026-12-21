@@ -1,17 +1,21 @@
 import React from "react";
 import { Activity, AlertTriangle, Clock } from "lucide-react";
 import { formatTokenTime, getActivityTokenValues } from "../../utils/tokenUtils";
+import { getTokenAnnouncementCopy } from "../../data/tokenAnnouncementData";
+import { SSDTokenAnnouncementNotice } from "./SSDTokenAnnouncement";
 
 function Empty({ icon: Icon, iconClass = "text-slate-400", title, body, isLight, headingClass, mutedClass, tone }) {
   const border =
     tone === "error"
       ? isLight ? "border-red-200 bg-red-50" : "border-red-500/20 bg-red-500/5"
+      : tone === "suspended"
+      ? isLight ? "border-amber-300 bg-amber-50" : "border-amber-500/30 bg-amber-500/10"
       : isLight ? "border-slate-300 bg-slate-50" : "border-white/10 bg-[#0B0E14]";
   return (
     <div className={`rounded-xl border border-dashed p-6 text-center ${border}`}>
       <Icon className={`mx-auto mb-2 h-7 w-7 ${iconClass}`} />
       <p className={`text-sm font-bold ${headingClass}`}>{title}</p>
-      {body && <p className={`mt-1 text-xs ${mutedClass}`}>{body}</p>}
+      {body && <p className={`mt-1 text-xs leading-relaxed max-w-2xl mx-auto ${mutedClass}`}>{body}</p>}
     </div>
   );
 }
@@ -59,11 +63,13 @@ function ValueChip({ label, value, isLight, mutedClass, lang }) {
 
 export default function SSDTokenActivity({
   isLight, cardClass, headingClass, mutedClass, text, lang,
-  tokenLoading, tokenError, activityEvents, tokenDay, isNoIssuance, isTodayWednesday,
+  tokenLoading, tokenError, activityEvents, tokenDay, isNoIssuance, isTodayWednesday, isAnnouncementSuspended,
 }) {
   const te = lang === "te";
+  const announcement = getTokenAnnouncementCopy(lang);
   const events = [...(activityEvents || [])].reverse(); // latest first
   const ui = { isLight, headingClass, mutedClass };
+  const suspendedBody = `${announcement.suspendedPrefix}${announcement.suspendedDate}${announcement.suspendedSuffix} ${announcement.nextPrefix}${announcement.darshanDate}${announcement.nextMiddle}${announcement.issuanceDate}${announcement.nextSuffix}`;
 
   return (
     <section id="activity" className={`scroll-mt-24 rounded-3xl border p-4 sm:p-6 mb-5 ${cardClass}`}>
@@ -71,11 +77,26 @@ export default function SSDTokenActivity({
         <Activity className="h-5 w-5 text-[#D4AF37]" />
         <h2 className={`font-black text-lg ${headingClass}`}>{text.todayActivity}</h2>
       </div>
-      <p className={`mb-5 text-xs ${mutedClass}`}>
+      <p className={`mb-4 text-xs ${mutedClass}`}>
         {te ? "తాజా నవీకరణలు మొదట చూపబడతాయి." : "Latest updates first. Times are in IST."}
       </p>
 
-      {tokenLoading ? (
+      {isAnnouncementSuspended && events.length > 0 && (
+        <SSDTokenAnnouncementNotice lang={lang} isLight={isLight} className="mb-4" />
+      )}
+
+      {isAnnouncementSuspended && events.length === 0 ? (
+        <div data-testid="token-announcement-inline-notice">
+          <Empty
+            {...ui}
+            tone="suspended"
+            icon={AlertTriangle}
+            iconClass="text-amber-500"
+            title={announcement.suspendedHeading}
+            body={suspendedBody}
+          />
+        </div>
+      ) : tokenLoading ? (
         <Empty {...ui} icon={Clock} title="Loading today's token activity..." />
       ) : tokenError ? (
         <Empty {...ui} tone="error" icon={AlertTriangle} iconClass="text-red-500" title="Unable to load token activity" body="Please try again later." />

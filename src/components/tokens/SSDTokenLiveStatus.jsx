@@ -1,7 +1,9 @@
 import React from "react";
 import { AlertTriangle, CheckCircle2, Info, Radio } from "lucide-react";
 import { TOKEN_INFO } from "../../data/tokenInfo";
+import { getTokenAnnouncementCopy } from "../../data/tokenAnnouncementData";
 import { formatTokenDateTime, formatTokenTime } from "../../utils/tokenUtils";
+import { SSDTokenAnnouncementNotice } from "./SSDTokenAnnouncement";
 
 const toNum = (v) => {
   if (v === null || v === undefined || v === "") return null;
@@ -19,18 +21,32 @@ const ACCENT = {
 };
 
 function LiveTokenCard({
-  kind, isLight, headingClass, mutedClass, status, isNoIssuance, hasObservation,
+  kind, isLight, headingClass, mutedClass, status, isNoIssuance, isAnnouncementSuspended, hasObservation,
   tokenLoading, latestObservation, tokenDay, quotaKey, remainingKey, completedAt, text, lang,
 }) {
   const info = TOKEN_INFO[kind];
   const a = ACCENT[kind];
   const te = lang === "te";
-  const state = isNoIssuance ? "none" : status === "completed" ? "done" : status === "active" ? "live" : "wait";
+  const announcement = getTokenAnnouncementCopy(lang);
+  const state = isNoIssuance
+    ? "none"
+    : status === "completed"
+    ? "done"
+    : status === "active"
+    ? "live"
+    : isAnnouncementSuspended
+    ? "suspended"
+    : "wait";
 
   const pill = {
     none: [te ? "జారీ లేదు" : "No issuance", "bg-slate-500/10 text-slate-500", "bg-slate-400"],
     done: [te ? "పూర్తయింది" : "Completed", "bg-green-500/10 text-green-500", "bg-green-500"],
     live: [te ? "అందుబాటులో" : "Live", "bg-green-500/10 text-green-500", "bg-green-500 animate-pulse"],
+    suspended: [
+      announcement.suspendedBadge,
+      isLight ? "bg-amber-100 text-amber-800" : "bg-amber-500/20 text-amber-300",
+      "bg-amber-500",
+    ],
     wait: [text.noData, "bg-slate-500/10 text-slate-500", "bg-slate-400"],
   }[state];
 
@@ -61,7 +77,16 @@ function LiveTokenCard({
       </div>
 
       <div className="mt-6 min-h-[88px]">
-        {tokenLoading ? (
+        {state === "suspended" ? (
+          <>
+            <p className={`text-2xl sm:text-3xl font-black tracking-tight ${isLight ? "text-amber-800" : "text-amber-300"}`}>
+              {announcement.suspendedBadge}
+            </p>
+            <p className={`mt-1.5 text-xs font-semibold ${mutedClass}`}>
+              {announcement.suspendedUntilShort}
+            </p>
+          </>
+        ) : tokenLoading ? (
           <p className={`text-4xl font-black ${headingClass}`}>…</p>
         ) : state === "none" ? (
           <p className={`text-3xl font-black ${mutedClass}`}>{te ? "ఈరోజు జారీ లేదు" : "None today"}</p>
@@ -104,12 +129,12 @@ function LiveTokenCard({
 
 export default function SSDTokenLiveStatus({
   isLight, cardClass, headingClass, mutedClass, text, lang, tokenDay, latestObservation,
-  tokenLoading, ssdStatus, ddStatus, isNoIssuance, isTodayWednesday, hasObservation, liveSource,
+  tokenLoading, ssdStatus, ddStatus, isNoIssuance, isTodayWednesday, isAnnouncementSuspended, hasObservation, liveSource,
 }) {
   const asDate = (v) => (v ? new Date(v) : null);
   const started = asDate(tokenDay?.issuance_started_at);
   const lastUpdated = asDate(latestObservation?.observed_at);
-  const shared = { isLight, headingClass, mutedClass, isNoIssuance, hasObservation, tokenLoading, latestObservation, tokenDay, text, lang };
+  const shared = { isLight, headingClass, mutedClass, isNoIssuance, isAnnouncementSuspended, hasObservation, tokenLoading, latestObservation, tokenDay, text, lang };
 
   return (
     <section id="live-status" className={`scroll-mt-24 rounded-3xl border p-4 sm:p-6 mb-5 ${cardClass}`}>
@@ -129,24 +154,28 @@ export default function SSDTokenLiveStatus({
         <LiveTokenCard {...shared} kind="dd" status={ddStatus} quotaKey="dd_quota" remainingKey="dd_remaining" completedAt={asDate(tokenDay?.dd_completed_at)} />
       </div>
 
-      <div
-        className={`mt-4 flex gap-3 rounded-xl border p-3 ${
-          isNoIssuance
-            ? isLight ? "bg-amber-50 border-amber-200" : "bg-amber-500/10 border-amber-500/30"
-            : isLight ? "bg-green-50 border-green-200" : "bg-green-500/5 border-green-500/20"
-        }`}
-      >
-        {isNoIssuance ? (
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
-        ) : (
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-green-500" />
-        )}
-        <p className={`text-xs leading-relaxed ${isNoIssuance ? (isLight ? "font-semibold text-amber-900" : "font-semibold text-amber-200") : mutedClass}`}>
-          {isNoIssuance
-            ? isTodayWednesday ? text.wednesdayNotice : text.genericNoIssuanceNotice
-            : text.awaiting}
-        </p>
-      </div>
+      {isAnnouncementSuspended ? (
+        <SSDTokenAnnouncementNotice lang={lang} isLight={isLight} className="mt-4" />
+      ) : (
+        <div
+          className={`mt-4 flex gap-3 rounded-xl border p-3 ${
+            isNoIssuance
+              ? isLight ? "bg-amber-50 border-amber-200" : "bg-amber-500/10 border-amber-500/30"
+              : isLight ? "bg-green-50 border-green-200" : "bg-green-500/5 border-green-500/20"
+          }`}
+        >
+          {isNoIssuance ? (
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+          ) : (
+            <Info className="mt-0.5 h-4 w-4 shrink-0 text-green-500" />
+          )}
+          <p className={`text-xs leading-relaxed ${isNoIssuance ? (isLight ? "font-semibold text-amber-900" : "font-semibold text-amber-200") : mutedClass}`}>
+            {isNoIssuance
+              ? isTodayWednesday ? text.wednesdayNotice : text.genericNoIssuanceNotice
+              : text.awaiting}
+          </p>
+        </div>
+      )}
     </section>
   );
 }

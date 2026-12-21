@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Zap } from "lucide-react";
 import SSDTokenActivity from "./tokens/SSDTokenActivity";
+import SSDTokenAnnouncement from "./tokens/SSDTokenAnnouncement";
 import SSDTokenHistory from "./tokens/SSDTokenHistory";
 import SSDTokenHowItWorks from "./tokens/SSDTokenHowItWorks";
 import SSDTokenImportantInfo from "./tokens/SSDTokenImportantInfo";
@@ -13,7 +14,8 @@ import {
   getRecentTokenHistory,
   getTodayTokenData,
 } from "../utils/tokenCloud";
-import { isIndiaWednesday } from "../utils/indiaTime";
+import { getIndiaDateString, isIndiaWednesday } from "../utils/indiaTime";
+import { isTokenIssuanceSuspended } from "../data/tokenAnnouncementData";
 import {
   buildTokenActivityEvents,
   getLatestObservation,
@@ -109,6 +111,7 @@ export default function SSDDTokens({ lang = "en", themeMode = "dark" }) {
   const latestObservation = getLatestObservation(tokenData.observations);
   const tokenDay = tokenData.tokenDay;
   const isTodayWednesday = isIndiaWednesday();
+  const isAnnouncementSuspended = isTokenIssuanceSuspended(getIndiaDateString());
 
 const isNoIssuance =
   isTodayWednesday ||
@@ -246,6 +249,8 @@ const isNoIssuance =
   return (
     <main className={`min-h-[calc(100vh-120px)] ${pageClass}`}>
       <div className="max-w-6xl mx-auto px-3 sm:px-5 lg:px-8 py-5 sm:py-8">
+        <SSDTokenAnnouncement lang={lang} isLight={isLight} />
+
         <section className={`rounded-3xl border p-6 sm:p-8 mb-4 ${isLight ? "bg-white border-slate-200" : "bg-gradient-to-br from-[#151A24] to-[#0E121A] border-[#D4AF37]/25"}`}>
           <span className="text-[#D4AF37] text-xs font-extrabold uppercase tracking-wider">Free Darshan · Offline · TTD</span>
           <h1 className={`mt-2 text-2xl sm:text-4xl font-black tracking-tight ${headingClass}`}>{text.title}</h1>
@@ -274,6 +279,7 @@ const isNoIssuance =
           ddStatus={ddStatus}
           isNoIssuance={isNoIssuance}
           isTodayWednesday={isTodayWednesday}
+          isAnnouncementSuspended={isAnnouncementSuspended}
           hasObservation={hasObservation}
           liveSource={liveSource}
         />
@@ -293,6 +299,7 @@ const isNoIssuance =
           ddStatus={ddStatus}
           isNoIssuance={isNoIssuance}
           isTodayWednesday={isTodayWednesday}
+          isAnnouncementSuspended={isAnnouncementSuspended}
         />
 
         <SSDTokenImportantInfo
