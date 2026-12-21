@@ -344,3 +344,35 @@ test('Batch 1.3a deep-link popstate edge cases and history close actions', () =>
     { type: 'none', url: '/calendar?search=Utsavam#top' }
   );
 });
+
+test('projectAdhyayanotsavamDay is idempotent across repeated and changed-day projections', () => {
+  const parent = INITIAL_EVENTS.find((event) => event.id === ADHYAYANOTSAVAM_ID);
+  assert.ok(parent, 'Adhyayanotsavam parent event must exist in INITIAL_EVENTS');
+
+  const first = projectAdhyayanotsavamDay(parent, '2026-12-20');
+  const second = projectAdhyayanotsavamDay(first, '2026-12-20');
+
+  assert.equal(second.title, first.title);
+  assert.equal(second.titleTe, first.titleTe);
+  assert.equal(second.title, 'Tirumala Srivari Adhyayanotsavam (Day 12)');
+  assert.equal(second.titleTe, 'తిరుమల శ్రీవారి అధ్యయనోత్సవం (12వ రోజు)');
+  assert.equal((second.title.match(/\(Day \d+\)/g) || []).length, 1);
+  assert.equal((second.titleTe.match(/\(\d+వ రోజు\)/g) || []).length, 1);
+  assert.equal(second.id, parent.id);
+  assert.equal(second.calendarDate, '2026-12-20');
+  assert.equal(second.dayNumber, 12);
+  assert.equal(second.startDate, parent.startDate);
+  assert.equal(second.endDate, parent.endDate);
+
+  // Projecting an already-projected event for a different day replaces the previous suffix
+  const reprojected = projectAdhyayanotsavamDay(first, '2026-12-25');
+  assert.equal(reprojected.title, 'Tirumala Srivari Adhyayanotsavam (Day 17)');
+  assert.equal(reprojected.titleTe, 'తిరుమల శ్రీవారి అధ్యయనోత్సవం (17వ రోజు)');
+  assert.equal((reprojected.title.match(/\(Day \d+\)/g) || []).length, 1);
+  assert.equal((reprojected.titleTe.match(/\(\d+వ రోజు\)/g) || []).length, 1);
+  assert.equal(reprojected.id, parent.id);
+  assert.equal(reprojected.calendarDate, '2026-12-25');
+  assert.equal(reprojected.dayNumber, 17);
+  assert.equal(reprojected.startDate, parent.startDate);
+  assert.equal(reprojected.endDate, parent.endDate);
+});

@@ -42,17 +42,22 @@ function isValidCalendarDate(date) {
   return Number.isFinite(ts) && new Date(ts).toISOString().slice(0, 10) === date;
 }
 
+const stripAdhyayanotsavamDaySuffix = (title = '') =>
+  String(title).replace(/(?:\s+\((?:Day \d+|\d+వ రోజు)\))+$/u, '');
+
 export function projectAdhyayanotsavamDay(event, date = event?.startDate) {
   if (event?.id !== ADHYAYANOTSAVAM_ID || !isValidCalendarDate(event?.startDate) || !isValidCalendarDate(event?.endDate)
     || !isValidCalendarDate(date) || date < event.startDate || date > event.endDate) return event;
 
   const dayNumber = calendarDayOffset(event.startDate, date) + 1;
+  const baseTitle = stripAdhyayanotsavamDaySuffix(event.title);
+  const baseTitleTe = stripAdhyayanotsavamDaySuffix(event.titleTe || event.title);
   return {
     ...event,
     calendarDate: date,
     dayNumber,
-    title: `${event.title} (Day ${dayNumber})`,
-    titleTe: `${event.titleTe || event.title} (${dayNumber}వ రోజు)`,
+    title: `${baseTitle} (Day ${dayNumber})`,
+    titleTe: `${baseTitleTe} (${dayNumber}వ రోజు)`,
   };
 }
 
