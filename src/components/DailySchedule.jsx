@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Clock, Utensils, Sparkles, Calendar, Ticket, Layers, Info } from 'lucide-react';
 import { isModifiedClick } from '../utils/navigation';
+import { getIndiaDateString } from '../utils/indiaTime';
+import { getSeasonalDailyScheduleItem } from '../utils/seasonalSevas';
 
 /**
  * Verified ritual terms from utsavaGlossary.js that have dedicated glossary entries.
@@ -9,6 +11,7 @@ import { isModifiedClick } from '../utils/navigation';
  */
 const GLOSSARY_RITUAL_PATTERNS = [
   { regex: /\bSuprabhatam\b/i, id: 'suprabhatam', label: 'Suprabhatam' },
+  { regex: /(Tiruppavai|తిరుప్పావై)/i, id: 'tiruppavai', label: 'Tiruppavai' },
   { regex: /\b(Kalyanotsavam|Kalyanostavam)\b/i, id: 'kalyanotsavam', label: 'Kalyanotsavam' },
   { regex: /\bArchana\b/i, id: 'archana', label: 'Archana' },
   { regex: /\bAbhishekam\b/i, id: 'abhishekam', label: 'Abhishekam' },
@@ -568,15 +571,7 @@ export const BRAHMOTSAVAM_2026_SCHEDULE = [
 
 export default function DailySchedule({ lang, themeMode = 'dark', onNavigateToGlossary, onNavigate }) {
   const isLight = themeMode === 'light';
-  const getIndiaDate = () =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(new Date());
-
-const todayIndia = getIndiaDate();
+  const todayIndia = getIndiaDateString();
 
 const activeBrahmotsavam =
   BRAHMOTSAVAM_2026_SCHEDULE.find(
@@ -933,28 +928,32 @@ const isBrahmotsavamPeriod = Boolean(activeBrahmotsavam);
 
             {/* Timetable List */}
             <div className="space-y-2 pt-2">
-              {activeDayObj.schedule.map((item, idx) => (
-                <div 
-                  key={idx}
-                  className={`p-3.5 rounded-xl border transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${itemBgClass}`}
-                >
-                  <div className="flex items-center gap-3">
-                    <span className="w-2.5 h-2.5 rounded-full bg-[#FF5722] shrink-0"></span>
-                    <div>
-                      <h4 className={itemTitleClass}>
-                        <span>{renderSevaWithGlossaryLinks(item.seva, onNavigateToGlossary)}</span>
-                      </h4>
-                      <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-[#94A3B8]'}`}>
-                        {item.desc}
-                      </p>
+              {activeDayObj.schedule.map((rawItem, idx) => {
+                const item = getSeasonalDailyScheduleItem(rawItem, { lang, indiaDate: todayIndia });
+                return (
+                  <div
+                    key={idx}
+                    data-seva-key={rawItem.seva === 'Suprabhatam' ? 'suprabhatam-slot' : rawItem.seva === 'Ekanta Seva' ? 'ekanta-seva-slot' : undefined}
+                    className={`p-3.5 rounded-xl border transition-colors flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${itemBgClass}`}
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="w-2.5 h-2.5 rounded-full bg-[#FF5722] shrink-0"></span>
+                      <div>
+                        <h4 className={itemTitleClass}>
+                          <span>{renderSevaWithGlossaryLinks(item.seva, onNavigateToGlossary)}</span>
+                        </h4>
+                        <p className={`text-xs ${isLight ? 'text-slate-600' : 'text-[#94A3B8]'}`}>
+                          {item.desc}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className={`px-3 py-1 rounded-lg border shrink-0 self-start sm:self-auto ${timeBadgeClass}`}>
+                      ⏱️ {item.time}
                     </div>
                   </div>
-
-                  <div className={`px-3 py-1 rounded-lg border shrink-0 self-start sm:self-auto ${timeBadgeClass}`}>
-                    ⏱️ {item.time}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
