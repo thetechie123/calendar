@@ -1235,6 +1235,26 @@ Kulasekhara Alwar and Thirumangai Alwar also sang of Tirumala's dense bamboo gar
     relatedEventKeywords: ['Gardens', 'తోటలు', 'Vana', 'Pasuram']
   },
   {
+    id: 'tiruppavai',
+    term: 'Tiruppavai',
+    termTe: 'తిరుప్పావై',
+    category: 'sevas',
+    shortDesc: 'Thirty devotional Tamil verses (pasurams) composed by Sri Andal, recited each morning at Tirumala during Dhanurmasam in place of Suprabhatam.',
+    shortDescTe: 'ధనుర్మాసంలో సుప్రభాతం స్థానంలో తిరుమల శ్రీవారి ఆలయంలో ప్రతిరోజూ పఠించే శ్రీ ఆండాళ్ రచించిన 30 భక్తి పాశురాల సమాహారం.',
+    detailedMeaning: `Composed by Sri Andal—revered also as Godadevi and Nachiyar, one of the twelve Alwars—the Tiruppavai is a treasured garland of thirty devotional verses offered in love and praise of Sri Venkateswara Swamy.
+
+Celebrated as a cornerstone of the Nalayira Divya Prabandham and Tamil bhakti literature, it takes centre stage during the month-long seasonal observance at the Sri Vari Temple, where archakas recite one verse (pasuram) each morning.
+
+While the Tiruppavai period is observed, Ekanta Seva is ordinarily performed to Sri Krishna Swamy in place of Bhoga Srinivasa Murthy, and the daily recitation itself takes place in privacy as part of the temple ritual.`,
+    detailedMeaningTe: `పన్నెండు మంది ఆళ్వార్లలో ఒకరైన శ్రీ ఆండాళ్ అమ్మవారు—గోదాదేవి, నాచియార్ అనే నామాలతోనూ భక్తుల ఆరాధన అందుకుంటూ—ముప్పై భక్తిరస భరితమైన పాశురాలను రచించారు. ఆ దివ్య కావ్య సమాహారమే తిరుప్పావై.
+
+నాళయిర దివ్య ప్రబంధంలో అత్యంత విశిష్టమైన స్థానం కలిగిన తిరుప్పావై, తమిళ భక్తి సాహిత్యంలో అమూల్యమైన రచనగా ప్రసిద్ధి పొందింది. తిరుమల శ్రీవారి ఆలయంలో నెల రోజులపాటు సాగే ఈ ప్రత్యేక ధనుర్మాస ఆరాధనలో అర్చకులు ప్రతిరోజూ ఒక్కో పాశురాన్ని పఠిస్తారు.
+
+ఈ తిరుప్పావై కాలంలో సాధారణంగా ఏకాంతసేవను భోగశ్రీనివాసమూర్తికి బదులుగా శ్రీకృష్ణస్వామివారికి నిర్వహిస్తారు. ఈ సంప్రదాయంలో భాగంగా తిరుప్పావై పారాయణం కూడా ఏకాంతంగానే జరుగుతుంది.`,
+    relatedEventKeywords: ['Tiruppavai', 'Thiruppavai', 'తిరుప్పావై', 'Andal', 'Godadevi', 'Nachiyar', 'Dhanurmasam', 'Pasuram'],
+    hideDefaultSource: true
+  },
+  {
     id: 'thulabharam',
     term: 'Thulabharam',
     termTe: 'తులాభారం',

@@ -497,11 +497,11 @@ export default function UtsavamGlossary({
                               <span>, {item.sourceAttribution.publication} ({item.sourceAttribution.issueDate})</span>
                             </div>
                           </div>
-                        ) : (
+                        ) : !item.hideDefaultSource ? (
                           <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-semibold text-slate-400 mt-2 ml-1">
                             📜 {lang === 'en' ? 'Source: TTD Sapthagiri Magazine (Sept 2020)' : 'ఆధారం: టిటిడి సప్తగిరి పత్రిక (సెప్టెంబరు 2020)'}
                           </div>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   </div>
