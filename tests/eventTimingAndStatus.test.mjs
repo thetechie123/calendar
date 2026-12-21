@@ -9,7 +9,8 @@ import {
   parseTimeToMinutes,
   formatTime12Hr,
   formatEventTiming,
-  getIndiaDateString
+  getIndiaDateString,
+  indiaDateTimeLocalToISOString
 } from '../src/utils/indiaTime.js';
 import { getEventsForDate } from '../src/utils/calendarMonthUtils.js';
 
@@ -289,6 +290,94 @@ assert(
   formatEventTiming({}) === '7:00 AM',
   '6M: formatEventTiming fallback -> "7:00 AM"'
 );
+
+// -------------------------------------------------------------
+// 7. IST DATETIME-LOCAL TO UTC ISO CONVERSION
+// -------------------------------------------------------------
+assert(
+  indiaDateTimeLocalToISOString('2026-12-18T19:00') === '2026-12-18T13:30:00.000Z',
+  '7A: Minute-precision IST converts to UTC ISO'
+);
+assert(
+  indiaDateTimeLocalToISOString('2026-12-18T19:00:45') === '2026-12-18T13:30:45.000Z',
+  '7B: Second-precision IST preserves seconds'
+);
+assert(
+  indiaDateTimeLocalToISOString('2026-12-18T23:59:59') === '2026-12-18T18:29:59.000Z',
+  '7C: End-of-day IST preserves 59 seconds'
+);
+assert(
+  indiaDateTimeLocalToISOString('2026-12-18T00:00') === '2026-12-17T18:30:00.000Z',
+  '7D: Midnight IST crosses back to prior UTC date'
+);
+assert(
+  indiaDateTimeLocalToISOString('2026-03-01T03:15:30') === '2026-02-28T21:45:30.000Z',
+  '7E: Month boundary in non-leap year converts across Feb 28'
+);
+assert(
+  indiaDateTimeLocalToISOString('2024-03-01T03:15:30') === '2024-02-29T21:45:30.000Z',
+  '7F: Month boundary in leap year converts across Feb 29'
+);
+assert(
+  indiaDateTimeLocalToISOString('2024-02-29T10:00') === '2024-02-29T04:30:00.000Z',
+  '7G: Valid leap day Feb 29 converts accurately'
+);
+assert(
+  indiaDateTimeLocalToISOString('2027-01-01T02:00') === '2026-12-31T20:30:00.000Z',
+  '7H: New Year IST early morning crosses back to prior UTC year'
+);
+assert(
+  indiaDateTimeLocalToISOString('0050-01-01T10:00') === '0050-01-01T04:30:00.000Z',
+  '7I: Four-digit year 0050 is preserved without 1900 remapping'
+);
+assert(
+  indiaDateTimeLocalToISOString('0099-12-31T23:59:59') === '0099-12-31T18:29:59.000Z',
+  '7J: Four-digit year 0099 with seconds is preserved'
+);
+assert(
+  indiaDateTimeLocalToISOString('0000-01-01T10:00') === '0000-01-01T04:30:00.000Z',
+  '7K: Four-digit year 0000 is preserved'
+);
+assert(
+  indiaDateTimeLocalToISOString('9999-12-31T23:59:59') === '9999-12-31T18:29:59.000Z',
+  '7L: Four-digit year 9999 converts accurately'
+);
+
+for (const [label, invalidValue] of [
+  ['Feb 31', '2026-02-31T10:00'],
+  ['Feb 29 non-leap year', '2026-02-29T10:00'],
+  ['Feb 29 non-leap century year', '0100-02-29T10:00'],
+  ['Apr 31', '2026-04-31T10:00'],
+  ['Month 13', '2026-13-01T10:00'],
+  ['Month 00', '2026-00-10T10:00'],
+  ['Day 00', '2026-12-00T10:00'],
+  ['Hour 25', '2026-12-18T25:00'],
+  ['Hour 24', '2026-12-18T24:00'],
+  ['Minute 60', '2026-12-18T10:60'],
+  ['Second 60', '2026-12-18T10:00:60'],
+  ['Space separator', '2026-12-18 19:00'],
+  ['Trailing Z', '2026-12-18T19:00Z'],
+  ['Fractional seconds', '2026-12-18T19:00:00.123'],
+  ['Date only', '2026-12-18'],
+  ['Arbitrary string', 'invalid'],
+  ['Whitespace string', '   '],
+  ['Empty string', ''],
+  ['Null', null],
+  ['Undefined', undefined],
+  ['Number', 123],
+  ['Object', {}],
+  ['Array', []],
+  ['Date instance', new Date()],
+]) {
+  let result;
+  let threw = false;
+  try {
+    result = indiaDateTimeLocalToISOString(invalidValue);
+  } catch {
+    threw = true;
+  }
+  assert(!threw && result === null, `7M (${label}): returns null without throwing`);
+}
 
 console.log('\n============================================================');
 console.log(`TEST SUITE RESULTS: ${passed} PASSED, ${failed} FAILED`);

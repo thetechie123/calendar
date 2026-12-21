@@ -1,6 +1,23 @@
 import { VAIKUNTHA_2026_FESTIVAL } from '../data/vaikunthaDarshan2026.js';
+import { PANCHANGAM_EVENTS_2026_2027 } from '../data/panchangamEvents2026_2027.js';
 import { normalizeEventFlag } from './eventNotifications.js';
 import { isRetiredEvent } from './retiredEvents.js';
+
+const ADHYAYANOTSAVAM_ID = 'ttd-2026-12-09-tirumala-adhyayanotsavam-begins';
+const ADHYAYANOTSAVAM_COPY = PANCHANGAM_EVENTS_2026_2027.find(
+  event => event.id === ADHYAYANOTSAVAM_ID
+);
+
+function applyAdhyayanotsavamCopy(event) {
+  if (event?.id !== ADHYAYANOTSAVAM_ID || !ADHYAYANOTSAVAM_COPY) return event;
+  return {
+    ...event,
+    title: ADHYAYANOTSAVAM_COPY.title,
+    titleTe: ADHYAYANOTSAVAM_COPY.titleTe,
+    description: ADHYAYANOTSAVAM_COPY.description,
+    descriptionTe: ADHYAYANOTSAVAM_COPY.descriptionTe,
+  };
+}
 
 export function mergeEvents(
   initialEvents,
@@ -58,13 +75,13 @@ export function mergeEvents(
        * containing the deleted image URL.
        */
       if (preferInitial) {
-        return {
+        return applyAdhyayanotsavamCopy({
           ...stored,
           ...event
-        };
+        });
       }
 
-      return {
+      const merged = {
         ...stored,
 
         // Canonical notification fields from initialEvents
@@ -79,6 +96,10 @@ export function mergeEvents(
         isCancelled: normalizeEventFlag(event.isCancelled ?? event.is_cancelled, false)
           || normalizeEventFlag(stored.isCancelled ?? stored.is_cancelled, false),
       };
+
+      return event.id === ADHYAYANOTSAVAM_ID
+        ? applyAdhyayanotsavamCopy(merged)
+        : merged;
     });
 
   const initialIds = new Set(

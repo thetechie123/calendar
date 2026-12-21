@@ -474,5 +474,14 @@ export const PILGRIM_FAQS = [
     answerEn: 'For over 300 years, the monumental musical legacy of Tallapaka Annamacharya lay hidden inside a small, concealed stone vault known as the Sankeertana Bhandagaram (Annamayya Ara), situated directly opposite the temple hundi. In 1922, during administrative inspections under the Mahants, scholars opened this vault and uncovered approximately 2,500 double-sided copper plates incised with over 14,000 devotional sankirtanas. Revered scholar Veturi Prabhakara Sastry spearheaded the transcription and publication of these invaluable songs under TTD.',
     answerTe: 'దాదాపు 300 సంవత్సరాలకు పైగా తాళ్లపాక అన్నమాచార్యుల సంకీర్తనలు ఆలయ హుండీ ఎదురుగా ఉన్న "సంకీర్తన భాండాగారం" (అన్నమయ్య అర) అనే రాతి గదిలో మరుగున పడి ఉన్నాయి. 1922లో మహంతుల పాలన కాలంలో ఈ గదిని తెరవగా, సుమారు 2,500 రాగిరేకులపై చెక్కబడిన 14,000కు పైగా దివ్య సంకీర్తనలు వెలుగుచూశాయి. ప్రముఖ పండితుడు వేటూరి ప్రభాకరశాస్త్రి గారి అవిరళ కృషితో TTD వీటిని సేకరించి పరిష్కరించి ప్రచురించింది.',
     source: 'Sapthagiri Magazine (October 2026), "The Secret of the Tirumala Temple" by Smt. Prema Nandakumar'
+  },
+  {
+    id: 'faq-ttd-helpline-contacts',
+    category: 'amenities',
+    questionEn: 'What is the official TTD Helpline number and helpdesk email support?',
+    questionTe: 'టీటీడీ అధికారిక హెల్ప్‌లైన్ నంబర్ మరియు ఈమెయిల్ సహాయం వివరాలు ఏమిటి?',
+    answerEn: 'TTD operates a dedicated 24x7 Helpline reachable at 155257. For online booking queries, grievances, feedback, and digital transaction assistance, pilgrims can email the official helpdesk directly at helpdesk@tirumala.org or visit ttdevasthanams.ap.gov.in.',
+    answerTe: 'భక్తులు టీటీడీ 24x7 అధికారిక హెల్ప్‌లైన్ నంబర్ 155257 ద్వారా సంప్రదించవచ్చు. ఆన్‌లైన్ దర్శన/సేవా బుకింగ్‌లు, సలహాలు మరియు సహాయం కోసం helpdesk@tirumala.org ఈమెయిల్ ద్వారా లేదా ttdevasthanams.ap.gov.in అధికారిక పోర్టల్‌లో సంప్రదించవచ్చు.',
+    source: 'Official TTD Public Information & Helpdesk'
   }
 ];

@@ -4,7 +4,13 @@ import useAdmin from "./hooks/useAdmin";
 import useTheme from "./hooks/useTheme";
 import useLocalStorage from "./hooks/usePersistentState";
 import useCurrentIST from "./hooks/useCurrentIST";
-import { projectVaikunthaDay } from "./utils/calendarMonthUtils";
+import {
+  buildEventDeepLinkUrl,
+  getEventModalCloseAction,
+  resolveEventFromSearch,
+  resolvePopStateEvent,
+  resolveSelectedEvent
+} from "./utils/calendarMonthUtils";
 import { useEventReminderScheduler } from "./hooks/useRemindMe";
 import { findDailyAlertEvent } from "./utils/eventNotifications";
 import { STORAGE_KEYS } from "./config/storageKeys";
@@ -186,13 +192,9 @@ export default function App() {
 
       // Deep linking support when navigating browser history
       try {
-        const searchParams = new URLSearchParams(window.location.search);
-        const eventId = searchParams.get('event');
-        if (eventId && Array.isArray(eventsListRef.current) && eventsListRef.current.length > 0) {
-          const matched = eventsListRef.current.find(e => e && String(e.id) === String(eventId));
-          if (matched) setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
-        } else if (!eventId) {
-          setSelectedEventModal(null);
+        const popResult = resolvePopStateEvent(eventsListRef.current, window.location.search);
+        if (popResult.shouldUpdate) {
+          setSelectedEventModal(popResult.event);
         }
       } catch (err) {
         console.warn('Popstate event link handling error:', err);
@@ -253,9 +255,9 @@ export default function App() {
       const searchParams = new URLSearchParams(window.location.search);
       const eventId = searchParams.get('event');
       if (eventId) {
-        const matched = eventsList.find(e => e && String(e.id) === String(eventId));
+        const matched = resolveEventFromSearch(eventsList, window.location.search);
         if (matched) {
-          setSelectedEventModal(projectVaikunthaDay(matched, searchParams.get('eventDay') || undefined));
+          setSelectedEventModal(matched);
         } else if (!eventsCloudReady) {
           return;
         }
@@ -564,6 +566,38 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleSelectEvent = (event) => {
+    if (!event) return;
+    const resolved = resolveSelectedEvent(event, event.calendarDate);
+    setSelectedEventModal(resolved);
+    try {
+      const currentUrl = window.location.pathname + window.location.search + window.location.hash;
+      const nextUrl = buildEventDeepLinkUrl(window.location.href, resolved);
+      if (currentUrl !== nextUrl) {
+        const prevState = window.history.state && typeof window.history.state === 'object'
+          ? window.history.state
+          : {};
+        window.history.pushState({ ...prevState, eventModal: true }, '', nextUrl);
+      }
+    } catch (err) {
+      console.warn('Failed to update event parameter in URL:', err);
+    }
+  };
+
+  const handleCloseEventModal = () => {
+    setSelectedEventModal(null);
+    try {
+      const action = getEventModalCloseAction(window.history.state, window.location.href);
+      if (action.type === 'back') {
+        window.history.back();
+      } else if (action.type === 'replace') {
+        window.history.replaceState(window.history.state, '', action.url);
+      }
+    } catch (e) {
+      console.warn('Failed to clean event parameter from URL:', e);
+    }
+  };
+
   const safeFeedbackList = Array.isArray(feedbackList) ? feedbackList : [];
   const newFeedbackCount = safeFeedbackList.filter(f => f.status === 'New').length;
 
@@ -635,7 +669,7 @@ export default function App() {
                 lang={lang}
                 selectedTemple={selectedTemple}
                 setSelectedTemple={setSelectedTemple}
-                onSelectEvent={setSelectedEventModal}
+                onSelectEvent={handleSelectEvent}
                 isAdminLoggedIn={isAdminLoggedIn}
                 onEditEvent={handleOpenEditModalForEvent}
                 onDeleteEvent={handleDeleteEvent}
@@ -691,7 +725,7 @@ export default function App() {
               lang={lang}
               themeMode={themeMode}
               onNavigateToCalendarSearch={handleNavigateToCalendarSearch}
-              onSelectEvent={setSelectedEventModal}
+              onSelectEvent={handleSelectEvent}
               onNavigatePath={handleNavigatePath}
             />
           )}
@@ -725,22 +759,8 @@ export default function App() {
       {selectedEventModal && (
         <Suspense fallback={null}>
           <EventDetailModal
-            event={projectVaikunthaDay(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
-            onClose={() => {
-              setSelectedEventModal(null);
-              try {
-                if (window.location.search.includes('event=')) {
-                  const searchParams = new URLSearchParams(window.location.search);
-                  searchParams.delete('event');
-                  searchParams.delete('eventDay');
-                  const remaining = searchParams.toString();
-                  const newUrl = window.location.pathname + (remaining ? `?${remaining}` : '') + window.location.hash;
-                  window.history.replaceState(window.history.state, '', newUrl);
-                }
-              } catch (e) {
-                console.warn('Failed to clean event parameter from URL:', e);
-              }
-            }}
+            event={resolveSelectedEvent(latestSelectedEvent || selectedEventModal, selectedEventModal.calendarDate)}
+            onClose={handleCloseEventModal}
             lang={lang}
             isAdminLoggedIn={isAdminLoggedIn}
             onEditEvent={handleOpenEditModalForEvent}

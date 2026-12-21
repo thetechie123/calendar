@@ -9,7 +9,12 @@
 import { SEPTEMBER_2026_EVENTS } from './templeEvents.js';
 import { VAIKUNTHA_2026_FESTIVAL, VAIKUNTHA_2026_RELEASES } from './vaikunthaDarshan2026.js';
 import { PANCHANGAM_EVENTS_2026_2027 } from './panchangamEvents2026_2027.js';
-import { JANUARY_2027_QUOTA_EVENTS, FEBRUARY_2027_QUOTA_EVENTS } from './quotaReleaseEvents.js';
+import {
+  JANUARY_2027_QUOTA_EVENTS,
+  FEBRUARY_2027_QUOTA_EVENTS,
+  MARCH_2027_QUOTA_EVENTS,
+  JANUARY_2027_LOCAL_QUOTA_EVENTS,
+} from './quotaReleaseEvents.js';
 
 const BASE_INITIAL_EVENTS = [
   // JANUARY 2026
@@ -1440,6 +1445,8 @@ export const INITIAL_EVENTS = [
   ...VAIKUNTHA_2026_RELEASES,
   ...JANUARY_2027_QUOTA_EVENTS.filter(e => !baseIds.has(e.id)),
   ...FEBRUARY_2027_QUOTA_EVENTS.filter(e => !baseIds.has(e.id)),
+  ...MARCH_2027_QUOTA_EVENTS.filter(e => !baseIds.has(e.id)),
+  ...JANUARY_2027_LOCAL_QUOTA_EVENTS.filter(e => !baseIds.has(e.id)),
   ...SEPTEMBER_2026_EVENTS.filter(e => !baseIds.has(e.id)),
   ...PANCHANGAM_EVENTS_2026_2027.filter(e => !baseIds.has(e.id))
 ];

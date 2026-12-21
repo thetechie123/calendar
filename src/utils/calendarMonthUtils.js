@@ -34,14 +34,40 @@ export const getMonthPrefix = (year, month) =>
 const DAY_MS = 86_400_000;
 const calendarTimestamp = date => Date.parse(`${date}T00:00:00Z`);
 const calendarDayOffset = (start, date) => (calendarTimestamp(date) - calendarTimestamp(start)) / DAY_MS;
+export const ADHYAYANOTSAVAM_ID = 'ttd-2026-12-09-tirumala-adhyayanotsavam-begins';
+
+function isValidCalendarDate(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) return false;
+  const ts = calendarTimestamp(date);
+  return Number.isFinite(ts) && new Date(ts).toISOString().slice(0, 10) === date;
+}
+
+const stripAdhyayanotsavamDaySuffix = (title = '') =>
+  String(title).replace(/(?:\s+\((?:Day \d+|\d+వ రోజు)\))+$/u, '');
+
+export function projectAdhyayanotsavamDay(event, date = event?.startDate) {
+  if (event?.id !== ADHYAYANOTSAVAM_ID || !isValidCalendarDate(event?.startDate) || !isValidCalendarDate(event?.endDate)
+    || !isValidCalendarDate(date) || date < event.startDate || date > event.endDate) return event;
+
+  const dayNumber = calendarDayOffset(event.startDate, date) + 1;
+  const baseTitle = stripAdhyayanotsavamDaySuffix(event.title);
+  const baseTitleTe = stripAdhyayanotsavamDaySuffix(event.titleTe || event.title);
+  return {
+    ...event,
+    calendarDate: date,
+    dayNumber,
+    title: `${baseTitle} (Day ${dayNumber})`,
+    titleTe: `${baseTitleTe} (${dayNumber}వ రోజు)`,
+  };
+}
 
 export function offsetCalendarDate(date, offset) {
   return new Date(calendarTimestamp(date) + offset * DAY_MS).toISOString().slice(0, 10);
 }
 
 export function projectVaikunthaDay(event, date = event?.startDate) {
-  if (event?.id !== VAIKUNTHA_2026_FESTIVAL.id || !/^\d{4}-\d{2}-\d{2}$/.test(date || '')
-    || date < event.startDate || date > event.endDate) return event;
+  if (event?.id !== VAIKUNTHA_2026_FESTIVAL.id || !isValidCalendarDate(event?.startDate) || !isValidCalendarDate(event?.endDate)
+    || !isValidCalendarDate(date) || date < event.startDate || date > event.endDate) return event;
 
   const dayNumber = calendarDayOffset(event.startDate, date) + 1;
   const copy = dayNumber === 1 ? VAIKUNTHA_2026_DAY_COPY.opening
@@ -59,8 +85,73 @@ export function projectVaikunthaDay(event, date = event?.startDate) {
   };
 }
 
+export function resolveSelectedEvent(event, eventDay = null) {
+  if (!event) return null;
+  if (event.id === VAIKUNTHA_2026_FESTIVAL.id) {
+    return projectVaikunthaDay(event, eventDay || undefined);
+  }
+  if (event.id === ADHYAYANOTSAVAM_ID) {
+    return eventDay ? projectAdhyayanotsavamDay(event, eventDay) : event;
+  }
+  return event;
+}
+
+export function resolveEventFromSearch(events, search = '') {
+  if (!Array.isArray(events) || events.length === 0 || !search) return null;
+  const searchParams = new URLSearchParams(search);
+  const eventId = searchParams.get('event');
+  if (!eventId) return null;
+  const matched = events.find(e => e && String(e.id) === String(eventId));
+  if (!matched) return null;
+  return resolveSelectedEvent(matched, searchParams.get('eventDay'));
+}
+
+export function buildEventDeepLinkUrl(currentHref, event) {
+  const url = new URL(currentHref || '/', 'https://thetirumalaverse.in');
+  if (event?.id) {
+    url.searchParams.set('event', String(event.id));
+    if (event.calendarDate) {
+      url.searchParams.set('eventDay', event.calendarDate);
+    } else {
+      url.searchParams.delete('eventDay');
+    }
+  } else {
+    url.searchParams.delete('event');
+    url.searchParams.delete('eventDay');
+  }
+  return url.pathname + url.search + url.hash;
+}
+
+export function resolvePopStateEvent(events, search = '') {
+  const searchParams = new URLSearchParams(search || '');
+  const eventId = searchParams.get('event');
+  if (!eventId) return { shouldUpdate: true, event: null };
+  if (!Array.isArray(events) || events.length === 0) return { shouldUpdate: false, event: null };
+  return { shouldUpdate: true, event: resolveEventFromSearch(events, search) || null };
+}
+
+export function getEventModalCloseAction(historyState, currentHref) {
+  if (historyState?.eventModal === true) {
+    return { type: 'back', url: null };
+  }
+  const url = new URL(currentHref || '/', 'https://thetirumalaverse.in');
+  const currentUrl = url.pathname + url.search + url.hash;
+  const nextUrl = buildEventDeepLinkUrl(currentHref, null);
+  if (currentUrl !== nextUrl) {
+    return { type: 'replace', url: nextUrl };
+  }
+  return { type: 'none', url: currentUrl };
+}
+
 export function expandFestivalCalendarEvents(events) {
   return events.flatMap(event => {
+    if (event.id === ADHYAYANOTSAVAM_ID) {
+      const numberOfDays = calendarDayOffset(event.startDate, event.endDate) + 1;
+      return Array.from({ length: numberOfDays }, (_, index) => {
+        const date = offsetCalendarDate(event.startDate, index);
+        return projectAdhyayanotsavamDay(event, date);
+      });
+    }
     if (event.id !== VAIKUNTHA_2026_FESTIVAL.id) return [event];
     if (event.calendarDateLimit) return [projectVaikunthaDay(event, event.calendarDateLimit)];
     const numberOfDays = calendarDayOffset(event.startDate, event.endDate) + 1;
@@ -134,6 +225,11 @@ export const getEventsForDate = (events, dateStr) => {
     if (!uniqueMap.has(key)) {
       if (evt.id === VAIKUNTHA_2026_FESTIVAL.id) {
         uniqueMap.set(key, projectVaikunthaDay(evt, dateStr));
+        return;
+      }
+
+      if (evt.id === ADHYAYANOTSAVAM_ID) {
+        uniqueMap.set(key, projectAdhyayanotsavamDay(evt, dateStr));
         return;
       }
 

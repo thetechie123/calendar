@@ -18,6 +18,8 @@ export default function useTheme() {
     const isLight = themeMode === "light";
     document.body.classList.toggle("light-theme", isLight);
     document.documentElement.classList.toggle("light-theme", isLight);
+    document.body.classList.toggle("dark", !isLight);
+    document.documentElement.classList.toggle("dark", !isLight);
   }, [themeMode]);
 
   const toggleTheme = () => {
