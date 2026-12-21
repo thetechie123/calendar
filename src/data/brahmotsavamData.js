@@ -609,9 +609,9 @@ export const HARATHI_POINTS_17 = [
   }
 ];
 
-export const THEOLOGICAL_COMPARISON_2026 = {
-  whyTwoTitleEn: 'Why Two Brahmotsavams in 2026? The Canonical Reconciliation',
-  whyTwoTitleTe: '2026లో రెండు బ్రహ్మోత్సవాలు ఎందుకు? ఆగమ రహస్యం',
+export const THEOLOGICAL_COMPARISON = {
+  whyTwoTitleEn: 'Why Two Brahmotsavams? The Canonical Reconciliation',
+  whyTwoTitleTe: 'రెండు బ్రహ్మోత్సవాలు ఎందుకు? ఆగమ రహస్యం',
   reconciliationTextEn: `In the Vaikhanasa Bhagavat Shastra, the Srivari Brahmotsavam is strictly categorized as a "Kaalotsava" — a solemn rite fixed to an immutable astronomical window governed by the Solar calendar (Sauramana).
   
 Under Sauramana, the concluding Chakrasnanam must coincide with the Shravana Nakshatra in the solar month of Kanya. While the solar year spans 365 days, the lunisolar year (Chandramana) spans only 354 days. This 11-day annual drift accumulates every three years into an intercalary month (Adhika Masa).

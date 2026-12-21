@@ -3,7 +3,7 @@ import {
   BookOpen, ShieldAlert, CheckCircle2, Scale, Sparkles,
   ChevronDown, ChevronUp, Quote
 } from 'lucide-react';
-import { THEOLOGICAL_COMPARISON_2026 } from '../../data/brahmotsavamData';
+import { THEOLOGICAL_COMPARISON } from '../../data/brahmotsavamData';
 
 const AGAMIC_QUOTES = [
   {
@@ -66,7 +66,7 @@ const ADHIKA_MASA_STEPS = [
 
 export default function BrahmotsavamTheology({ lang = 'en', isLight = false }) {
   const isEn = lang === 'en';
-  const { differences } = THEOLOGICAL_COMPARISON_2026;
+  const { differences } = THEOLOGICAL_COMPARISON;
   const [expandedQuote, setExpandedQuote] = useState(null);
 
   const textMuted = isLight ? 'text-slate-600' : 'text-[#94A3B8]';
@@ -83,7 +83,7 @@ export default function BrahmotsavamTheology({ lang = 'en', isLight = false }) {
           <div className="flex items-center gap-2">
             <Scale className={`w-5 h-5 ${isLight ? 'text-amber-600' : 'text-[#FFD700]'}`} />
             <h2 className={`font-serif text-2xl sm:text-3xl font-extrabold ${isLight ? 'text-slate-900' : 'gold-gradient-text'}`}>
-              {isEn ? 'Why Two Brahmotsavams in 2026?' : '2026లో రెండు బ్రహ్మోత్సవాలు ఎందుకు?'}
+              {isEn ? 'Why Two Brahmotsavams?' : 'రెండు బ్రహ్మోత్సవాలు ఎందుకు?'}
             </h2>
           </div>
           <p className={`text-xs sm:text-sm mt-1 font-medium ${textMuted}`}>

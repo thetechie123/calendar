@@ -32,15 +32,7 @@ export default function BrahmotsavamHero({ lang = 'en', isLight = false }) {
               ? 'bg-orange-100 text-orange-800 border-orange-400'
               : 'bg-[#FF5722]/20 text-[#FF9060] border-[#FF5722]/50'
           }`}>
-            {isEn ? 'Adhika Masa · 2nd Brahmotsavam' : 'అధిక మాసం · ద్వితీయ బ్రహ్మోత్సవాలు'}
-          </span>
-
-          <span className={`px-3 py-1 rounded-full text-xs font-bold border ${
-            isLight
-              ? 'bg-yellow-100 text-yellow-900 border-yellow-400'
-              : 'bg-[#D4AF37]/15 text-[#D4AF37] border-[#D4AF37]/40'
-          }`}>
-            {isEn ? 'October 11 – 21 · 9 Days of Divine Splendour' : '11 – 21 అక్టోబర్ · 9 రోజుల దివ్య వైభవం'}
+            {isEn ? 'Vaikhanasa Agama Tradition' : 'వైఖానస ఆగమ సంప్రదాయం'}
           </span>
         </div>
 
@@ -50,8 +42,8 @@ export default function BrahmotsavamHero({ lang = 'en', isLight = false }) {
             isLight ? 'text-amber-900' : 'gold-gradient-text'
           }`}>
             {isEn
-              ? 'Srivari Navarathri Brahmotsavams 2026'
-              : 'శ్రీవారి నవరాత్రి బ్రహ్మోత్సవాలు 2026'}
+              ? 'Srivari Navarathri Brahmotsavams'
+              : 'శ్రీవారి నవరాత్రి బ్రహ్మోత్సవాలు'}
           </h1>
 
           <p className={`text-sm sm:text-lg font-medium leading-relaxed max-w-3xl mx-auto ${
@@ -86,10 +78,10 @@ export default function BrahmotsavamHero({ lang = 'en', isLight = false }) {
         {/* Key Highlights Grid */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
           {[
-            { icon: Calendar, labelEn: 'Oct 11 – 21, 2026', labelTe: '11 – 21 అక్టో 2026', subEn: '9 Festival Days', subTe: '9 ఉత్సవ దినాలు' },
+            { icon: Calendar, labelEn: 'Nine Festival Days', labelTe: 'తొమ్మిది ఉత్సవ దినాలు', subEn: 'Sacred Observance', subTe: 'పవిత్ర మహోత్సవం' },
             { icon: Sun, labelEn: '18 Vahana Sevas', labelTe: '18 వాహన సేవలు', subEn: 'Morning & Night', subTe: 'ఉదయం & రాత్రి' },
-            { icon: Flame, labelEn: 'Swarna Ratham', labelTe: 'స్వర్ణ రథోత్సవం', subEn: 'Day 8 Highlight', subTe: '8వ రోజు విశేషం' },
-            { icon: Star, labelEn: 'Chakra Snanam', labelTe: 'చక్రస్నానం', subEn: 'Pushkarini · Day 9', subTe: 'పుష్కరిణి · 9వ రోజు' }
+            { icon: Flame, labelEn: 'Swarna Ratham', labelTe: 'స్వర్ణ రథోత్సవం', subEn: 'Golden Chariot', subTe: 'బంగారు రథ సేవ' },
+            { icon: Star, labelEn: 'Chakra Snanam', labelTe: 'చక్రస్నానం', subEn: 'Swami Pushkarini', subTe: 'స్వామి పుష్కరిణి' }
           ].map(({ icon: Icon, labelEn, labelTe, subEn, subTe }, i) => (
             <div key={i} className={`p-3 rounded-xl border ${
               isLight
